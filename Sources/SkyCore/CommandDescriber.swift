@@ -116,8 +116,13 @@ public enum CommandDescriber {
 
     /// Phrase for a raw DSL line from an event stream; nil when the line is not a command.
     public static func describe(raw: String, in observation: Observation? = nil, lang: Lang = .current) -> String? {
+        command(raw: raw).map { describe($0, in: observation, lang: lang) }
+    }
+
+    /// The command in a raw line as the agent loop reports it (tolerates list markers and backticks); nil for prose.
+    public static func command(raw: String) -> Command? {
         guard case .success(let c)? = StreamingLineParser.parseLine(raw)?.result else { return nil }
-        return describe(c, in: observation, lang: lang)
+        return c
     }
 
     public static func truncate(_ s: String, _ n: Int) -> String {

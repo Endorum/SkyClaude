@@ -500,10 +500,10 @@ public final class IPCServer: @unchecked Sendable {
             unlink(path)                                    // stale: nobody is listening
         }
         let fd = try Sock.open()
-        let previousMask = umask(0o177)                     // the socket is created 0600
+        // No umask games here: umask is process-wide and would race with file creation on other threads.
+        // The socket lives in the user's own Library folder and is restricted right after bind.
         let bound = try? Sock.bind(fd, path)
         let bindErrno = errno
-        umask(previousMask)
         guard bound == true else {
             Darwin.close(fd)
             if bound == nil { _ = try Sock.address(path) }  // rethrows "path too long"

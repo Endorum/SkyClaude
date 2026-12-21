@@ -272,10 +272,12 @@ public struct TaskRequest: Codable, Sendable {
     public var maxTurns: Int
     public var maxSeconds: Double
     public var confirmPolicy: ConfirmPolicy
+    /// Apps the agent must not operate in this task (e.g. the terminal that hosts the calling Claude Code session).
+    public var protectedBundleIDs: [String]
     public init(prompt: String, mode: TaskMode = .doIt, model: String = "haiku", maxTurns: Int = 60,
-                maxSeconds: Double = 600, confirmPolicy: ConfirmPolicy = .ask) {
+                maxSeconds: Double = 600, confirmPolicy: ConfirmPolicy = .ask, protectedBundleIDs: [String] = []) {
         self.prompt = prompt; self.mode = mode; self.model = model; self.maxTurns = maxTurns
-        self.maxSeconds = maxSeconds; self.confirmPolicy = confirmPolicy
+        self.maxSeconds = maxSeconds; self.confirmPolicy = confirmPolicy; self.protectedBundleIDs = protectedBundleIDs
     }
 }
 
@@ -299,6 +301,7 @@ public struct TaskResult: Codable, Sendable {
 public enum AgentEvent: Sendable {
     case taskStarted(id: String, request: TaskRequest)
     case turnStarted(turn: Int)
+    case observed(turn: Int, observation: Observation, message: String)   // what the model is shown this turn (frame, outline, text)
     case modelText(String)                                   // raw streamed text
     case command(raw: String, outcome: String)               // "ok" | "error: …" | "skipped: …"
     case userInterrupted

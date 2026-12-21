@@ -377,8 +377,8 @@ def named_keys_and_modifiers():
         new = wait_events(m, lambda e: e["event"] == "key", what=f"key event for {combo}")
         got = [e["keys"] for e in new if e["event"] == "key"]
         assert got == [combo], f"{combo} arrived as {got}"
-    rc, res = probe_json("act", "--json", "--require-app", BENCH, "key cmd+nosuchkey")
-    assert rc != 0 and res[0]["outcome"].startswith("error: unknown key combo"), res
+    rc, _, err = probe("act", "--json", "--require-app", BENCH, "key cmd+nosuchkey")     # rejected by the DSL parser
+    assert rc == 2 and "invalid key" in err, (rc, err)
 
 
 @test
@@ -594,7 +594,9 @@ def secure_field_is_marked_and_never_exposed():
 def invalid_targets_are_rejected():
     ensure_frontmost()
     m = mark()
-    for line, needle in [("click 5000,10", "outside the screen"), ("click -5,10", "outside the screen"),
+    rc, _, err = probe("act", "--json", "--require-app", BENCH, "click -5,10", "frobnicate 1,2")   # DSL parser rejects
+    assert rc == 2 and "negative" in err, (rc, err)
+    for line, needle in [("click 5000,10", "outside the screen"), ("move 1470,956", "outside the screen"),
                          ("drag 100,100 100,2000", "outside the screen"), ("scroll 1470,956 0,1", "outside the screen"),
                          ("press #999", "no element #999"), ("open_app \"NoSuchApp-xyz\"", "not found"),
                          ("open_url \"not a url\"", "invalid URL")]:

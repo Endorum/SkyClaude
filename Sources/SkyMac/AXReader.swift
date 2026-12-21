@@ -60,6 +60,25 @@ func frontmostApplication() -> NSRunningApplication? {
     return NSWorkspace.shared.frontmostApplication
 }
 
+/// Live facts for safety checks that must not wait for the next `observe`.
+public enum FrontApp {
+    /// The application with keyboard focus (asked through accessibility, so it is fresh on any thread).
+    public static func current() -> NSRunningApplication? { frontmostApplication() }
+    public static var bundleID: String { frontmostApplication()?.bundleIdentifier ?? "" }
+    public static var name: String { frontmostApplication()?.localizedName ?? "" }
+}
+
+public enum SecureInput {
+    /// True while Secure Event Input is on or the focused element is a password field.
+    public static func isActive() -> Bool {
+        if IsSecureEventInputEnabled() { return true }
+        let sys = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(sys, 0.15)
+        guard let focused = axElement(axAttr(sys, kAXFocusedUIElementAttribute)) else { return false }
+        return (axString(axAttr(focused, kAXSubroleAttribute)) ?? "") == "AXSecureTextField"
+    }
+}
+
 private struct ElementKey: Hashable {
     let el: AXUIElement
     static func == (a: ElementKey, b: ElementKey) -> Bool { CFEqual(a.el, b.el) }

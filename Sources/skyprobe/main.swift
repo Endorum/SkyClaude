@@ -27,7 +27,7 @@ func jsonString(_ object: Any) -> String {
 func now() -> Double { ProcessInfo.processInfo.systemUptime }
 func ms(_ seconds: Double) -> Double { (seconds * 10000).rounded() / 10 }
 
-// MARK: - Minimal DSL parser (private to skyprobe; the real one lives in SkyCore/DSLParser.swift)
+// MARK: - DSL lines (parsed by SkyCore's Command.parse; skyprobe runs actions and waits only)
 
 enum ProbeCommand {
     case action(Command)
@@ -37,57 +37,14 @@ enum ProbeCommand {
 
 struct ProbeParseError: Error, CustomStringConvertible { var description: String }
 
-func parsePoint(_ s: Substring) throws -> Point {
-    let parts = s.split(separator: ",").map { Double($0.trimmingCharacters(in: .whitespaces)) }
-    guard parts.count == 2, let x = parts[0], let y = parts[1] else { throw ProbeParseError(description: "expected X,Y but got \"\(s)\"") }
-    return Point(x: x, y: y)
-}
-func parseQuoted(_ s: String) throws -> String {
-    let t = s.trimmingCharacters(in: .whitespaces)
-    guard t.hasPrefix("\""), let v = try? JSONSerialization.jsonObject(with: Data(t.utf8), options: .fragmentsAllowed) as? String else {
-        throw ProbeParseError(description: "expected a JSON-quoted string but got \(t)")
-    }
-    return v
-}
-func parseID(_ s: Substring) throws -> Int {
-    guard s.hasPrefix("#"), let id = Int(s.dropFirst()) else { throw ProbeParseError(description: "expected #ID but got \"\(s)\"") }
-    return id
-}
-
 func parseLine(_ line: String) throws -> ProbeCommand {
-    let trimmed = line.trimmingCharacters(in: .whitespaces)
-    let verb = trimmed.prefix { $0 != " " }
-    let rest = trimmed.dropFirst(verb.count).trimmingCharacters(in: .whitespaces)
-    let words = rest.split(separator: " ", omittingEmptySubsequences: true)
-    func need(_ n: Int) throws { if words.count != n { throw ProbeParseError(description: "\(verb) takes \(n) argument(s)") } }
-    switch verb {
-    case "click": try need(1); return .action(.click(try parsePoint(words[0]), button: .left, count: 1))
-    case "double_click": try need(1); return .action(.click(try parsePoint(words[0]), button: .left, count: 2))
-    case "triple_click": try need(1); return .action(.click(try parsePoint(words[0]), button: .left, count: 3))
-    case "right_click": try need(1); return .action(.click(try parsePoint(words[0]), button: .right, count: 1))
-    case "move": try need(1); return .action(.move(try parsePoint(words[0])))
-    case "drag": try need(2); return .action(.drag(try parsePoint(words[0]), try parsePoint(words[1])))
-    case "scroll":
-        try need(2)
-        let d = try parsePoint(words[1])
-        return .action(.scroll(at: try parsePoint(words[0]), dx: Int(d.x), dy: Int(d.y)))
-    case "type": return .action(.type(try parseQuoted(rest)))
-    case "key": try need(1); return .action(.key(String(words[0])))
-    case "press": try need(1); return .action(.press(try parseID(words[0])))
-    case "focus": try need(1); return .action(.focus(try parseID(words[0])))
-    case "set":
-        guard let first = words.first else { throw ProbeParseError(description: "set takes #ID \"value\"") }
-        return .action(.set(try parseID(first), try parseQuoted(String(rest.dropFirst(first.count)))))
-    case "open_app": return .action(.openApp(try parseQuoted(rest)))
-    case "open_url": return .action(.openURL(try parseQuoted(rest)))
-    case "wait":
-        guard words.count == 1, let s = Double(words[0]) else { throw ProbeParseError(description: "wait takes seconds") }
-        return .wait(s)
-    case "wait_change":
-        guard words.count == 1, let s = Double(words[0]) else { throw ProbeParseError(description: "wait_change takes seconds") }
-        return .waitChange(s)
+    let command = try Command.parse(line)
+    switch command {
+    case .wait(let s): return .wait(s)
+    case .waitChange(let s): return .waitChange(s)
     default:
-        throw ProbeParseError(description: "unknown command \"\(verb)\"")
+        guard command.isAction else { throw ProbeParseError(description: "skyprobe act only runs action and wait commands") }
+        return .action(command)
     }
 }
 
@@ -205,15 +162,7 @@ func cmdAct() async -> Int32 {
     return failed ? 1 : 0
 }
 
-func frontmostApplication() -> NSRunningApplication? {
-    let sys = AXUIElementCreateSystemWide()
-    var v: CFTypeRef?
-    if AXUIElementCopyAttributeValue(sys, kAXFocusedApplicationAttribute as CFString, &v) == .success, let v {
-        var pid: pid_t = 0
-        if AXUIElementGetPid(v as! AXUIElement, &pid) == .success { return NSRunningApplication(processIdentifier: pid) }
-    }
-    return NSWorkspace.shared.frontmostApplication
-}
+func frontmostApplication() -> NSRunningApplication? { FrontApp.current() }
 
 func cmdSettle() async -> Int32 {
     let quiet = takeOption("--quiet").flatMap(Double.init) ?? 0.15

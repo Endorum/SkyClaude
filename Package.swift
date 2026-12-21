@@ -11,6 +11,7 @@ let package = Package(
         .executable(name: "skyclaude", targets: ["skyclaude"]),
         .executable(name: "SkyTestBench", targets: ["SkyTestBench"]),
         .executable(name: "skyprobe", targets: ["skyprobe"]),
+        .executable(name: "skyagent", targets: ["skyagent"]),
     ],
     targets: [
         .target(name: "SkyCore", linkerSettings: [.linkedLibrary("sqlite3")]),
@@ -19,6 +20,7 @@ let package = Package(
         .executableTarget(name: "skyclaude", dependencies: ["SkyCore"]),
         .executableTarget(name: "SkyTestBench"),
         .executableTarget(name: "skyprobe", dependencies: ["SkyCore", "SkyMac"]),
+        .executableTarget(name: "skyagent", dependencies: ["SkyCore", "SkyMac"]),
         .testTarget(name: "SkyCoreTests", dependencies: ["SkyCore"], resources: [.copy("Fixtures")]),
     ],
     swiftLanguageModes: [.v5]

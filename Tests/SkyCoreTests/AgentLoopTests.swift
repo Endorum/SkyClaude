@@ -247,6 +247,18 @@ private let passwordField = AXElementInfo(id: 2, role: "textfield", title: "Pass
         #expect(rig.message(1, 0).contains("cut off"))
     }
 
+    @Test func silentModelFailsClosedInsteadOfHanging() async {
+        let rig = Rig()
+        rig.config.firstTokenTimeout = 0.2
+        let loop = AgentLoop(perceiver: rig.perceiver, actuator: rig.actuator, makeBrain: { _ in
+            let b = ScriptedBrain([]); b.hang.set(true); rig.brains.mutate { $0.append(b) }; return b
+        }, ui: rig.ui, config: rig.config)
+        let r = await loop.run(TaskRequest(prompt: "x"), id: "t")
+        #expect(r.status == .failed)
+        #expect(r.summary.contains("no response from Claude"))
+        #expect(rig.brains.get().count == 2)
+    }
+
     @Test func askWithoutAnswerEndsAsNeedsInput() async {
         let rig = Rig(["ask \"Which account?\""])
         let r = await rig.run()

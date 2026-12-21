@@ -183,8 +183,18 @@ public final class ClaudeSession: Brain, @unchecked Sendable {
 
     /// We are often launched from inside a Claude Code session; its nested-session variables must go.
     static func childEnvironment(from environment: [String: String]) -> [String: String] {
-        // CLAUDE_CONFIG_DIR is the one exception: it selects the user's account/config location.
-        environment.filter { !$0.key.hasPrefix("CLAUDE") || $0.key == "CLAUDE_CONFIG_DIR" }
+        // Nested Claude Code session variables must go. Exceptions select the user's own sign-in:
+        // CLAUDE_CONFIG_DIR (account/config location) and CLAUDE_CODE_OAUTH_TOKEN (subscription token set by the user).
+        // ANTHROPIC_* (API keys, base URLs) are dropped so that the subscription is used, unless the user opts in
+        // with SKYCLAUDE_ALLOW_API_KEY=1.
+        let keep: Set<String> = ["CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN"]
+        let allowAPI = environment["SKYCLAUDE_ALLOW_API_KEY"] == "1"
+        return environment.filter { key, _ in
+            if keep.contains(key) { return true }
+            if key.hasPrefix("CLAUDE") { return false }
+            if key.hasPrefix("ANTHROPIC") { return allowAPI }
+            return true
+        }
     }
 
     static func arguments(for config: BrainConfig) -> [String] {

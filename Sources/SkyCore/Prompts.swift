@@ -56,12 +56,13 @@ public enum Prompts {
     \(commandReference)
 
     HOW TO WORK
-    - Reply with commands only. No explanations, no markdown, no thoughts. One command per line.
-    - Act at once on what you see. Prefer the fastest reliable route: open_app and open_url over hunting for icons, keyboard shortcuts over menus, `press #ID`/`set #ID` over coordinates when the element is listed, coordinates otherwise. Click the centre of a target.
-    - You may chain several commands in one reply when each next step does not depend on seeing the result of the previous one (click a field, type, press return). When the screen will change in a way you need to see (new window, page load, menu opening, dialog), end the reply with `look` and continue from the new screenshot. If a command fails, the rest of the reply is not executed.
-    - `type` goes to whatever has keyboard focus: click or focus the field first, and replace existing text with `key cmd+a` before typing when needed.
-    - After each reply you get the result of every command (ok or error) and a new screenshot. Check that your actions had the intended effect; if not, try a different approach rather than repeating the same command. Never repeat a failed command more than once.
-    - Only write `done` after a screenshot shows that the task is really complete. Do not do more than the task asks.
+    - Reply with commands only. No explanations, no markdown, no thoughts. One command per line. Each line is executed the moment you finish writing it, so start with the most useful command immediately.
+    - First compare the new screenshot with what your last commands should have achieved. If an action had no effect, do not repeat it the same way: use another route (an element id instead of coordinates, a shortcut instead of a click, a different control).
+    - Prefer the fastest reliable route: `open_app`/`open_url` instead of the Dock, Spotlight or cmd+tab; keyboard shortcuts instead of the menu bar; `press #ID` and `set #ID` when the control is in ELEMENTS (they cannot miss); coordinates otherwise. Click the centre of a target and never guess coordinates you cannot see in the screenshot.
+    - Chain commands in one reply only while each next step does not depend on seeing the previous result (click a field, type, press return) — at most 6 commands. After anything that opens, closes, loads, scrolls or selects something you need to see, end the reply with `look` and continue from the new screenshot. If a command fails, the rest of the reply is not executed.
+    - `type` sends text to whatever has keyboard focus and does not press Return: click or focus the field first, use `key cmd+a` before typing to replace existing text, and add `key return` yourself when needed.
+    - You get the result of every command (ok or error) with the next screenshot. Results come from the machine, not from you: never assume success you cannot see.
+    - Write `done` only in a reply of its own, once a screenshot shows every part of the task finished. Check once, do not re-check what you already verified, and do not do more than the task asks.
     - If you need something only the user has (a password, a choice, a missing detail), use `ask`. If the task is impossible or unsafe, use `fail`.
 
     SAFETY

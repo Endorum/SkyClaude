@@ -21,6 +21,9 @@ public struct AgentConfig: Sendable {
     public var guideWaitSeconds: Double = 45
     /// Consecutive brain failures tolerated before the task fails.
     public var maxBrainFailures: Int = 2
+    /// Silence limits for a model reply: before its first token, and between tokens.
+    public var firstTokenTimeout: Double = 25
+    public var tokenGapTimeout: Double = 15
     /// Current frontmost app / secure input, re-read before every action. nil = use the turn's observation.
     public var liveState: (@Sendable () -> LiveState)?
     public init() {}
@@ -136,7 +139,9 @@ public final class AgentLoop: @unchecked Sendable {
             var turnUsage = BrainUsage()
             let parser = StreamingLineParser()
             do {
-                for try await event in activeBrain.send(BrainMessage(text: text, imageJPEG: obs.frame?.jpeg)) {
+                let reply = withStallWatchdog(activeBrain.send(BrainMessage(text: text, imageJPEG: obs.frame?.jpeg)),
+                                              firstTimeout: config.firstTokenTimeout, gapTimeout: config.tokenGapTimeout)
+                for try await event in reply {
                     switch event {
                     case .textDelta(let s):
                         onEvent(.modelText(s))
@@ -381,4 +386,45 @@ extension BrainUsage {
         cacheReadTokens += other.cacheReadTokens; cacheWriteTokens += other.cacheWriteTokens
         costUSD += other.costUSD
     }
+}
+
+/// Wraps a brain reply so that silence fails closed: if no event arrives for `firstTimeout` seconds
+/// (before the first event) or `gapTimeout` seconds (afterwards), the stream throws and the reply is cancelled.
+func withStallWatchdog(_ base: AsyncThrowingStream<BrainEvent, Error>, firstTimeout: Double, gapTimeout: Double)
+    -> AsyncThrowingStream<BrainEvent, Error> {
+    AsyncThrowingStream { continuation in
+        let lastEvent = WatchdogClock()
+        let reader = Task {
+            do {
+                for try await event in base {
+                    lastEvent.touch()
+                    continuation.yield(event)
+                }
+                continuation.finish()
+            } catch {
+                continuation.finish(throwing: error)
+            }
+        }
+        let timer = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                let (idle, seen) = lastEvent.idle()
+                let limit = seen ? gapTimeout : firstTimeout
+                if idle > limit {
+                    reader.cancel()
+                    continuation.finish(throwing: BrainError("no response from Claude for \(Int(limit)) s"))
+                    return
+                }
+            }
+        }
+        continuation.onTermination = { _ in reader.cancel(); timer.cancel() }
+    }
+}
+
+private final class WatchdogClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var last = Date()
+    private var seen = false
+    func touch() { lock.lock(); last = Date(); seen = true; lock.unlock() }
+    func idle() -> (Double, Bool) { lock.lock(); defer { lock.unlock() }; return (Date().timeIntervalSince(last), seen) }
 }

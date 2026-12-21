@@ -182,6 +182,7 @@ final class AppController: NSObject, NSApplicationDelegate, AgentUI {
             stopHotkeyActive = platform.registerHotkey(settings.stopHotkey) { [weak self] in
                 DispatchQueue.main.async { self?.stopTask(reason: "stop hotkey") }
             }
+            if !stopHotkeyActive { Log.warn("stop hotkey \(settings.stopHotkey) could not be registered; Esc Esc and the Stop button still work") }
         } else {
             platform.unregisterHotkey(settings.stopHotkey)
             stopHotkeyActive = false

@@ -199,19 +199,25 @@ final class AXReader: @unchecked Sendable {
             return
         }
 
+        // A text field inside a row is the row's (editable) label: fold it into the row unless it is being edited.
+        if role == "AXTextField", let s = sink, inRow, !secure, !(axBool(a.v[8]) ?? false) {
+            let text = AXReader.clean(axString(a.v[4]), 60)
+            if !text.isEmpty, w.raws[s].title.count < 60 {
+                w.raws[s].title = AXReader.clean(w.raws[s].title.isEmpty ? text : w.raws[s].title + " " + text, 60)
+            }
+            return
+        }
+
         if let short, hasFrame {
-            var title = axString(a.v[2]) ?? ""
+            let windowButtons = ["AXCloseButton": "close window", "AXMinimizeButton": "minimize window",
+                                 "AXZoomButton": "zoom window", "AXFullScreenButton": "full screen"]
+            var title = windowButtons[subrole] ?? axString(a.v[2]) ?? ""
             if title.isEmpty { title = axString(a.v[3]) ?? "" }
             if title.isEmpty { title = axString(a.v[10]) ?? "" }
             if title.isEmpty { title = axString(a.v[11]) ?? "" }
             if title.isEmpty, let t = axElement(a.v[12]) {
                 title = axString(axAttr(t, kAXTitleAttribute)) ?? ""
                 if title.isEmpty { title = axString(axAttr(t, kAXValueAttribute)) ?? "" }
-            }
-            if title.isEmpty {
-                let windowButtons = ["AXCloseButton": "close window", "AXMinimizeButton": "minimize window",
-                                     "AXZoomButton": "zoom window", "AXFullScreenButton": "full screen"]
-                title = windowButtons[subrole] ?? ""
             }
             var value: String? = nil
             if !secure, let raw = axString(a.v[4]), !raw.isEmpty { value = AXReader.clean(raw, 80) }
@@ -234,12 +240,8 @@ final class AXReader: @unchecked Sendable {
         if role == "AXTable" || role == "AXOutline" || role == "AXList" {
             let rows = axElements(axAttr(el, kAXVisibleRowsAttribute))
             if !rows.isEmpty {
-                // Only visible rows, plus non-row children (e.g. header groups) — never thousands of rows.
-                let others = children.count <= 400 ? children.filter { c in
-                    !rows.contains { CFEqual($0, c) } && (axString(axAttr(c, kAXRoleAttribute)) ?? "") != "AXRow"
-                        && (axString(axAttr(c, kAXRoleAttribute)) ?? "") != "AXColumn"
-                } : []
-                children = rows + others
+                // Only the visible rows (never thousands of off-screen ones), plus the header if there is one.
+                children = rows + [axElement(axAttr(el, kAXHeaderAttribute))].compactMap { $0 }
             }
         }
         let childClip = (role == "AXScrollArea" || role == "AXTable" || role == "AXOutline" || role == "AXList") && hasFrame

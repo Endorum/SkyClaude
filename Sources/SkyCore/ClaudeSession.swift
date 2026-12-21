@@ -353,6 +353,10 @@ public final class ClaudeSession: Brain, @unchecked Sendable {
             if case .active(_, let continuation) = turn { continuation.yield(.textDelta(text)) }
         case .controlResponse:
             break // the `result` that follows is what closes an interrupted turn
+        case .restarted:
+            // A retried reply would replay commands that were already executed: give up on this process so the
+            // agent loop starts a fresh session from a fresh screenshot.
+            die(BrainError("the reply was restarted by a retry; discarded to avoid repeating actions"))
         case .turnEnd, .interrupted, .error:
             switch turn {
             case .idle:

@@ -100,3 +100,16 @@ private func close(_ a: Double, _ b: Double) -> Bool { abs(a - b) < 1e-9 }
     #expect(error.message.contains("rate limit"))
     #expect(error.message.contains("five_hour"))
 }
+
+@Test func secondMessageStartAfterTextIsReportedAsRestart() {
+    var p = ClaudeStreamParser()
+    let start = #"{"type":"stream_event","event":{"type":"message_start","message":{}}}"#
+    let delta = #"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"click 1,1\n"}}}"#
+    #expect(p.parse(line: start) == [])
+    #expect(p.parse(line: delta) == [.textDelta("click 1,1\n")])
+    #expect(p.parse(line: start) == [.restarted])
+    // a new turn starts clean
+    let result = #"{"type":"result","subtype":"success","is_error":false,"usage":{},"total_cost_usd":0}"#
+    _ = p.parse(line: result)
+    #expect(p.parse(line: start) == [])
+}

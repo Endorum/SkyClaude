@@ -14,6 +14,9 @@ public enum ClaudeStreamEvent: Equatable, Sendable {
     case controlResponse(requestID: String)
     /// A failed `result` (`is_error`): unknown model, auth failure, rate limit, …
     case error(BrainError)
+    /// The assistant message was started a second time within one turn after text had already been streamed
+    /// (the CLI retried the request). Lines already executed would be repeated, so the turn must be abandoned.
+    case restarted
 
     /// True for the events that close a turn (exactly one per `result` line).
     public var endsTurn: Bool {
@@ -30,6 +33,7 @@ public enum ClaudeStreamEvent: Equatable, Sendable {
 public struct ClaudeStreamParser: Sendable {
     private var lastTotalCost: Double = 0
     private var rateLimitNote: String?
+    private var textSeenThisTurn = false
 
     public init() {}
 
@@ -43,17 +47,24 @@ public struct ClaudeStreamParser: Sendable {
               let type = object["type"] as? String else { return [] }
         switch type {
         case "stream_event":
+            if let event = object["event"] as? [String: Any], event["type"] as? String == "message_start",
+               textSeenThisTurn {
+                textSeenThisTurn = false
+                return [.restarted]
+            }
             guard let event = object["event"] as? [String: Any],
                   event["type"] as? String == "content_block_delta",
                   let delta = event["delta"] as? [String: Any],
                   delta["type"] as? String == "text_delta",
                   let text = delta["text"] as? String, !text.isEmpty else { return [] }
+            textSeenThisTurn = true
             return [.textDelta(text)]
         case "system":
             guard object["subtype"] as? String == "init" else { return [] }
             return [.initInfo(model: object["model"] as? String ?? "",
                               apiKeySource: object["apiKeySource"] as? String ?? "")]
         case "result":
+            textSeenThisTurn = false
             return [parseResult(object)]
         case "control_response":
             guard let response = object["response"] as? [String: Any],

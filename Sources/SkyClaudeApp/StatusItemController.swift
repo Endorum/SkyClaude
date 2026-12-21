@@ -146,7 +146,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         case .needsInput: (symbol, color) = ("questionmark.circle.fill", Theme.cautionNS)
         case .running: (symbol, color) = ("circle.dotted", .secondaryLabelColor)
         }
-        let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular).applying(.init(paletteColors: [color]))
+        let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular).applying(.init(paletteColors: [.white, color]))
         return NSImage(systemSymbolName: symbol, accessibilityDescription: status.rawValue)?.withSymbolConfiguration(config)
     }
 

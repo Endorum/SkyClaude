@@ -59,7 +59,8 @@ private extension View {
                 ZStack {
                     shape.fill(Color.black.opacity(0.35))
                         .shadow(color: .black.opacity(0.28), radius: 12, x: 0, y: 5)
-                    VisualEffect(material: .hudWindow).clipShape(shape)
+                    VisualEffect(material: .popover).clipShape(shape)
+                    shape.fill(Color(nsColor: .windowBackgroundColor).opacity(0.38))
                     shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
                 }
             }
@@ -241,7 +242,7 @@ private struct PhaseGlyph: View {
             case .waitingForUser:
                 Image(systemName: "hand.raised.fill")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Theme.caution)
+                    .foregroundStyle(Theme.accent)
                     .symbolEffect(.pulse, options: .repeating)
             case .paused:
                 Image(systemName: "pause.fill")
@@ -389,6 +390,9 @@ private struct PromptCard: View {
                 Text(isAsk ? Strings.askTitle : Strings.confirmTitle)
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                hint
             }
             Text(question)
                 .font(.system(size: 15, weight: .medium))
@@ -407,8 +411,7 @@ private struct PromptCard: View {
             }
 
             HStack(spacing: 8) {
-                hint
-                Spacer(minLength: 8)
+                Spacer(minLength: 0)
                 PromptButton(title: isAsk ? Strings.skip : Strings.cancel, key: "esc", prominent: false, action: actions.deny)
                 PromptButton(title: isAsk ? Strings.send : Strings.allow, key: "↩", prominent: true,
                              countdown: countdown.map { (model.promptStarted, $0) },
@@ -433,12 +436,12 @@ private struct PromptCard: View {
             TimelineView(.periodic(from: model.promptStarted, by: 0.25)) { context in
                 let left = max(0, Int((total - context.date.timeIntervalSince(model.promptStarted)).rounded(.up)))
                 HStack(spacing: 8) {
-                    Text(Strings.proceedsIn(left)).font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
+                    Text(Strings.proceedsIn(left)).font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary).lineLimit(1).fixedSize()
                     KeyCap("⇥", label: Strings.tabToProceed)
                 }
             }
         } else if !isAsk {
-            Text(Strings.cancelsAutomatically).font(.system(size: 11)).foregroundStyle(.secondary)
+            Text(Strings.cancelsAutomatically).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
         }
     }
 }
@@ -482,6 +485,7 @@ private struct PromptButton: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .fixedSize()
         .onHover { hover = $0 }
     }
 }

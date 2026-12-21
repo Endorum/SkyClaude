@@ -64,9 +64,9 @@ enum Strings {
     static var confirmTitle: String { t("Approve this step?", "Diesen Schritt erlauben?") }
     static var askTitle: String { t("SkyClaude needs your input", "SkyClaude braucht eine Angabe") }
     static var askPlaceholder: String { t("Your answer", "Deine Antwort") }
-    static func proceedsIn(_ s: Int) -> String { t("Continues in \(s) s", "Geht in \(s) s weiter") }
-    static var tabToProceed: String { t("proceed now", "sofort weiter") }
-    static var cancelsAutomatically: String { t("Cancels itself after a minute", "Bricht nach einer Minute von selbst ab") }
+    static func proceedsIn(_ s: Int) -> String { t("Continues in \(s) s", "Weiter in \(s) s") }
+    static var tabToProceed: String { t("now", "sofort") }
+    static var cancelsAutomatically: String { t("Cancels after 60 s", "Bricht nach 60 s ab") }
     static var approved: String { t("Approved", "Erlaubt") }
     static var denied: String { t("Not approved", "Nicht erlaubt") }
     static var answered: String { t("You answered", "Deine Antwort") }

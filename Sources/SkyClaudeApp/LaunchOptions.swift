@@ -13,6 +13,8 @@ struct LaunchOptions {
     var socketPath: String?
     var dataDirectory: URL?
     var logLevel: Log.Level = .info
+    /// Hidden: force the UI appearance ("light" / "dark") without touching the system setting.
+    var appearance: String?
 
     struct UsageError: Error, CustomStringConvertible {
         var description: String
@@ -40,6 +42,10 @@ struct LaunchOptions {
             case "--no-hotkey": o.noHotkey = true
             case "--socket": o.socketPath = try value(a)
             case "--data-dir": o.dataDirectory = URL(fileURLWithPath: try value(a), isDirectory: true)
+            case "--appearance":
+                let v = try value(a)
+                guard ["light", "dark"].contains(v) else { throw UsageError(description: "--appearance must be light or dark") }
+                o.appearance = v
             case "--log-level":
                 let v = try value(a)
                 guard let l = Log.Level(name: v) else { throw UsageError(description: "unknown log level: \(v)") }

@@ -163,7 +163,8 @@ final class OverlayCanvas: NSView {
     private let origin: Point
     private let scale: CGFloat
     private let content = CALayer()
-    private let glow = CAShapeLayer()
+    private let glow = CALayer()
+    private var glowEdges: [CAGradientLayer] = []
     private let shapes = CALayer()
     private let cursor = CALayer()
     private let cursorHalo = CAGradientLayer()
@@ -185,17 +186,25 @@ final class OverlayCanvas: NSView {
         content.isGeometryFlipped = true
         layer?.addSublayer(content)
 
-        // Edge glow: a stroke hugging the screen border whose soft shadow spills inwards.
+        // Edge glow: four soft gradients that fade from the screen border inwards.
         glow.frame = bounds
-        glow.path = CGPath(rect: bounds.insetBy(dx: -4, dy: -4), transform: nil)
-        glow.fillColor = nil
-        glow.lineWidth = 10
-        glow.shadowOffset = .zero
-        glow.shadowRadius = 22
-        glow.shadowOpacity = 1
         glow.opacity = 0
-        glow.shouldRasterize = true
-        glow.rasterizationScale = scale
+        let depth: CGFloat = 44
+        let edges: [(CGRect, CGPoint, CGPoint)] = [
+            (CGRect(x: 0, y: 0, width: bounds.width, height: depth), CGPoint(x: 0.5, y: 0), CGPoint(x: 0.5, y: 1)),                       // top
+            (CGRect(x: 0, y: bounds.height - depth, width: bounds.width, height: depth), CGPoint(x: 0.5, y: 1), CGPoint(x: 0.5, y: 0)),   // bottom
+            (CGRect(x: 0, y: 0, width: depth, height: bounds.height), CGPoint(x: 0, y: 0.5), CGPoint(x: 1, y: 0.5)),                      // left
+            (CGRect(x: bounds.width - depth, y: 0, width: depth, height: bounds.height), CGPoint(x: 1, y: 0.5), CGPoint(x: 0, y: 0.5)),   // right
+        ]
+        for (frame, start, end) in edges {
+            let edge = CAGradientLayer()
+            edge.frame = frame
+            edge.startPoint = start
+            edge.endPoint = end
+            edge.locations = [0, 0.12, 0.45, 1]
+            glow.addSublayer(edge)
+            glowEdges.append(edge)
+        }
         content.addSublayer(glow)
 
         shapes.frame = bounds
@@ -222,8 +231,10 @@ final class OverlayCanvas: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if let tint {
-            glow.strokeColor = tint.color.cgColor
-            glow.shadowColor = tint.color.cgColor
+            let c = tint.color
+            let colors = [c.withAlphaComponent(0.85).cgColor, c.withAlphaComponent(0.42).cgColor,
+                          c.withAlphaComponent(0.12).cgColor, c.withAlphaComponent(0).cgColor]
+            glowEdges.forEach { $0.colors = colors }
         }
         glow.opacity = tint == nil ? 0 : 1
         CATransaction.commit()

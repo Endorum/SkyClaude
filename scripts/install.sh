@@ -25,3 +25,14 @@ case ":$PATH:" in
   *":$HOME/.local/bin:"*) ;;
   *) echo "note: $HOME/.local/bin is not on your PATH" ;;
 esac
+
+# Claude Code skill: ~/.claude/skills/skyclaude -> this repo's skill (symlink, so updates follow the repo).
+SKILL_SRC="$PWD/skill/skyclaude"
+SKILL_LINK="$HOME/.claude/skills/skyclaude"
+if [[ -e "$SKILL_LINK" && ! -L "$SKILL_LINK" ]]; then
+  echo "note: $SKILL_LINK exists and is not a symlink; leaving it alone" >&2
+else
+  run mkdir -p "$(dirname "$SKILL_LINK")"
+  run ln -sfn "$SKILL_SRC" "$SKILL_LINK"
+  (( DRY )) || echo "linked $SKILL_LINK -> $SKILL_SRC"
+fi

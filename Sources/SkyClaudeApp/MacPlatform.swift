@@ -1,0 +1,77 @@
+import AppKit
+import SkyCore
+import SkyMac
+
+/// Carbon hotkeys by combo string. Main thread only (registration and callbacks).
+final class HotkeyRegistry {
+    private var hotkeys: [String: GlobalHotkey] = [:]
+
+    func register(_ combo: String, handler: @escaping () -> Void) -> Bool {
+        hotkeys.removeValue(forKey: combo)?.unregister()
+        guard let hotkey = GlobalHotkey(combo: combo, handler: handler), hotkey.register() else { return false }
+        hotkeys[combo] = hotkey
+        return true
+    }
+
+    func unregister(_ combo: String) {
+        hotkeys.removeValue(forKey: combo)?.unregister()
+    }
+}
+
+/// The real desktop: ScreenCaptureKit + Accessibility perception, CGEvent input, Carbon hotkeys.
+final class MacPlatform: PlatformServices, @unchecked Sendable {
+    let name = "mac"
+    private let screen = ScreenPerceiver()
+    private let monitor = PhysicalInputMonitor()
+    private let mac: MacActuator
+    private let hotkeys = HotkeyRegistry()
+
+    var perceiver: Perceiver { screen }
+    var actuator: Actuator { mac }
+    var activity: UserActivitySource? { monitor }
+    var speed: Double {
+        get { mac.speed }
+        set { mac.speed = newValue }
+    }
+    /// Arrives on the event-tap thread.
+    var onDoubleEscape: (() -> Void)? {
+        get { monitor.onDoubleEscape }
+        set { monitor.onDoubleEscape = newValue }
+    }
+
+    init() {
+        mac = MacActuator(perceiver: screen, activity: monitor)
+    }
+
+    func start() async throws {
+        if monitor.start() {
+            Log.info("input monitor running")
+        } else {
+            Log.warn("input monitor could not start (Accessibility / Input Monitoring missing): user takeover and Esc Esc are unavailable")
+        }
+        try await screen.start()
+        await screen.refreshExclusion()
+        Log.info("screen capture running (own windows excluded: \(screen.isExcludingOwnWindows))")
+    }
+
+    func refreshWindowExclusion() async {
+        await screen.refreshExclusion()
+    }
+
+    func liveState() -> LiveState {
+        LiveState(bundleID: FrontApp.bundleID, secureInputActive: SecureInput.isActive())
+    }
+
+    func registerHotkey(_ combo: String, handler: @escaping () -> Void) -> Bool {
+        hotkeys.register(combo, handler: handler)
+    }
+
+    func unregisterHotkey(_ combo: String) {
+        hotkeys.unregister(combo)
+    }
+
+    func permissions() -> PermissionState {
+        PermissionState(accessibility: AXIsProcessTrusted(), screenRecording: CGPreflightScreenCaptureAccess(),
+                        postEvent: CGPreflightPostEventAccess())
+    }
+}

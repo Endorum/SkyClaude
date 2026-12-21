@@ -1,0 +1,407 @@
+import AppKit
+import SkyCore
+
+/// Owns the services, the one running task, and the UI. Implements `AgentUI` by forwarding to the views.
+@MainActor
+final class AppController: NSObject, NSApplicationDelegate, AgentUI {
+    let options: LaunchOptions
+    let platform: PlatformServices
+    private(set) var settings: AppSettings
+    private(set) var phase: AgentPhase = .idle
+    private(set) var hotkeyRegistered = false
+    let focus = FocusKeeper()
+
+    private var store: TaskStore?
+    private var ipc: IPCServer?
+    private let pool = BrainPool()
+    private var current: RunningTask?
+    /// What the model was shown this turn; used to describe commands in plain words.
+    private var lastObservation: Observation?
+    /// Result of the latest `observe` over IPC; `act` resolves element ids against it.
+    var actObservation: Observation?
+    var directActionRunning = false
+    private var stopHotkeyActive = false
+
+    private(set) var launcher: LauncherController!
+    private(set) var pill: PillController!
+    private(set) var overlay: OverlayController!
+    private var statusItem: StatusItemController!
+
+    final class RunningTask {
+        let id: String
+        let request: TaskRequest
+        let loop: AgentLoop
+        let sink: EventSink
+        let startedAt = Date()
+        var turns = 0
+        var task: Task<TaskResult, Never>?
+        init(id: String, request: TaskRequest, loop: AgentLoop, sink: EventSink) {
+            self.id = id; self.request = request; self.loop = loop; self.sink = sink
+        }
+    }
+
+    init(options: LaunchOptions, platform: PlatformServices) {
+        self.options = options
+        self.platform = platform
+        let (loaded, outcome) = AppSettings.load(from: options.configURL)
+        settings = loaded
+        super.init()
+        switch outcome {
+        case .created: Log.info("created \(options.configURL.path) with default settings")
+        case .replacedInvalid: Log.warn("config.json was unreadable; kept as config.invalid.json and reset to defaults")
+        case .loaded: break
+        }
+    }
+
+    var isBusy: Bool { current != nil }
+    var isDemo: Bool { options.demo }
+    var currentStatus: IPCTaskStatus? {
+        current.map { IPCTaskStatus(id: $0.id, prompt: $0.request.prompt, mode: $0.request.mode, model: $0.request.model,
+                                    turns: $0.turns, seconds: Date().timeIntervalSince($0.startedAt)) }
+    }
+    var screenSize: Point {
+        let size = NSScreen.screens.first?.frame.size ?? NSSize(width: 1470, height: 956)
+        return Point(x: size.width, y: size.height)
+    }
+
+    // MARK: - Launch
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        Log.info("SkyClaude \(Self.version) starting (pid \(getpid()), platform \(platform.name), data \(options.dataDir.path))")
+
+        do {
+            let store = try TaskStore(directory: options.dataDir)
+            try store.markStaleRunningAsStopped()
+            self.store = store
+        } catch {
+            Log.error("task store unavailable: \(error)")
+        }
+
+        overlay = OverlayController()
+        overlay.glowEnabled = settings.showEdgeGlow
+        pill = PillController(focus: focus, position: settings.pillPosition)
+        pill.onStop = { [weak self] in self?.stopTask(reason: "stop button") }
+        pill.onOpenLauncher = { [weak self] in self?.showLauncher() }
+        pill.onPositionChanged = { [weak self] p in self?.updateSettings { $0.pillPosition = p } }
+        launcher = LauncherController(focus: focus)
+        launcher.onSubmit = { [weak self] prompt, mode, model in self?.submitFromLauncher(prompt: prompt, mode: mode, model: model) }
+        launcher.onConfigure = { [weak self] mode, model in self?.prewarm(mode: mode, model: model) }
+        launcher.onDismiss = { [weak self] in self?.pool.discard() }
+        statusItem = StatusItemController(app: self)
+        overlay.onWindowsChanged = { [weak self] in
+            guard let platform = self?.platform else { return }
+            Task { await platform.refreshWindowExclusion() }
+        }
+
+        startIPC()
+
+        platform.speed = settings.speed.factor
+        platform.onDoubleEscape = { [weak self] in
+            DispatchQueue.main.async { if self?.isBusy == true { self?.stopTask(reason: "Esc Esc") } }
+        }
+        if options.noHotkey {
+            Log.info("hotkey disabled by --no-hotkey")
+        } else {
+            registerMainHotkey()
+        }
+        Task {
+            do { try await platform.start() } catch { Log.error("platform start failed: \(error)") }
+            await platform.refreshWindowExclusion()
+            let p = platform.permissions()
+            func show(_ v: Bool?) -> String { v.map { $0 ? "granted" : "MISSING" } ?? "n/a" }
+            Log.info("permissions: accessibility \(show(p.accessibility)), screen recording \(show(p.screenRecording)), input control \(show(p.postEvent))")
+        }
+
+        if let scenario = options.scenario {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.runDemo(scenario) }
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        current?.loop.stop()
+        pool.discard()
+        ipc?.stop()
+        Log.info("SkyClaude quitting")
+        Log.shared.flush()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    static var version: String {
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? SkyClaudeInfo.version
+    }
+
+    private func startIPC() {
+        let server = IPCServer(path: options.socket) { [weak self] request, emit in
+            guard let self else { return .failure("the app is shutting down") }
+            return await self.handleIPC(request, emit: emit)
+        }
+        do {
+            try server.start()
+            ipc = server
+            Log.info("IPC listening on \(options.socket)")
+        } catch let error as IPCError where error == .alreadyRunning {
+            Log.warn("another SkyClaude instance owns \(options.socket); exiting")
+            Log.shared.flush()
+            exit(0)
+        } catch {
+            Log.error("IPC server failed to start: \(error)")
+        }
+    }
+
+    // MARK: - Settings
+
+    func updateSettings(_ change: (inout AppSettings) -> Void) {
+        let old = settings
+        var new = settings
+        change(&new)
+        new.normalize()
+        guard new != old else { return }
+        settings = new
+        do { try new.save(to: options.configURL) } catch { Log.error("could not save settings: \(error)") }
+        platform.speed = new.speed.factor
+        overlay.glowEnabled = new.showEdgeGlow
+        if new.hotkey != old.hotkey, !options.noHotkey {
+            platform.unregisterHotkey(old.hotkey)
+            registerMainHotkey()
+        }
+        statusItem.refresh()
+    }
+
+    private func registerMainHotkey() {
+        hotkeyRegistered = platform.registerHotkey(settings.hotkey) { [weak self] in
+            DispatchQueue.main.async { self?.hotkeyPressed() }
+        }
+        if hotkeyRegistered { Log.info("hotkey \(settings.hotkey) registered") }
+        else { Log.warn("hotkey \(settings.hotkey) could not be registered") }
+    }
+
+    private func setStopHotkey(active: Bool) {
+        guard active != stopHotkeyActive, !options.noHotkey else { return }
+        if active {
+            stopHotkeyActive = platform.registerHotkey(settings.stopHotkey) { [weak self] in
+                DispatchQueue.main.async { self?.stopTask(reason: "stop hotkey") }
+            }
+            if !stopHotkeyActive { Log.warn("stop hotkey \(settings.stopHotkey) could not be registered; Esc Esc and the Stop button still work") }
+        } else {
+            platform.unregisterHotkey(settings.stopHotkey)
+            stopHotkeyActive = false
+        }
+    }
+
+    // MARK: - Launcher
+
+    /// The global hotkey: opens the launcher, or — while a task runs — brings up the pill with Stop ready.
+    func hotkeyPressed() {
+        if isBusy { pill.focusStop() } else { launcher.toggle(defaults: settings, history: promptHistory()) }
+    }
+
+    func showLauncher() {
+        if isBusy { pill.focusStop() } else { launcher.show(defaults: settings, history: promptHistory()) }
+    }
+
+    /// Earlier prompts, newest first, without repeats.
+    private func promptHistory() -> [String] {
+        var seen = Set<String>()
+        return ((try? store?.recent(limit: 50)) ?? []).map(\.prompt).filter { seen.insert($0).inserted }
+    }
+
+    func recentTasks(limit: Int) -> [TaskRecord] { (try? store?.recent(limit: limit)) ?? [] }
+    func taskRecord(id: String) -> TaskRecord? { (try? store?.get(id: id)) ?? nil }
+    func taskDirectory(id: String) -> URL? { store?.taskDirectory(id: id) }
+
+    private func prewarm(mode: TaskMode, model: String) {
+        guard !isDemo, !isBusy else { return }
+        pool.prewarm(BrainConfig(model: model, systemPrompt: Prompts.system(mode: mode)))
+    }
+
+    private func submitFromLauncher(prompt: String, mode: TaskMode, model: String) {
+        Task {
+            // The agent acts on the frontmost app: hand focus back before the first frame is taken.
+            await focus.restore()
+            let request = TaskRequest(prompt: prompt, mode: mode, model: model, confirmPolicy: .ask)
+            if case .failure(let error) = startTask(request, subscriber: nil) {
+                Log.warn("launcher submit refused: \(error)")
+                NSSound.beep()
+            }
+        }
+    }
+
+    func runDemo(_ scenario: DemoScenario) {
+        let request = TaskRequest(prompt: DemoBrain.prompt(for: scenario, lang: .current),
+                                  mode: scenario == .guide ? .guide : .doIt, model: settings.defaultModel)
+        _ = startTask(request, subscriber: nil, demoScenario: scenario)
+    }
+
+    // MARK: - Tasks
+
+    @discardableResult
+    func startTask(_ request: TaskRequest, subscriber: IPCServer.Emit?, demoScenario: DemoScenario? = nil) -> Result<RunningTask, IPCError> {
+        if let running = current { return .failure(IPCError(Strings.busy(running.id))) }
+        if directActionRunning { return .failure(IPCError("busy: direct actions are being executed")) }
+        launcher.hide(submitted: true)
+
+        let id = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(12))
+        var request = request
+        if !request.protectedBundleIDs.contains(SkyClaudeInfo.bundleID) { request.protectedBundleIDs.append(SkyClaudeInfo.bundleID) }
+
+        var trace: TraceWriter?
+        if let store {
+            do {
+                try store.begin(id: id, request: request, startedAt: Date())
+                trace = try TraceWriter(directory: store.taskDirectory(id: id))
+            } catch {
+                Log.error("could not record task \(id): \(error)")
+            }
+        }
+        let sink = EventSink(trace: trace, subscriber: subscriber)
+
+        let makeBrain: @Sendable (BrainConfig) -> Brain
+        if isDemo {
+            let scenario = demoScenario ?? DemoBrain.scenario(forPrompt: request.prompt, mode: request.mode)
+            let screen = screenSize
+            makeBrain = { _ in DemoBrain(scenario: scenario, screen: screen) }
+        } else {
+            let pool = self.pool
+            makeBrain = { config in pool.take(config) ?? ClaudeSession(config: config) }
+        }
+
+        var config = AgentConfig()
+        let platform = self.platform
+        config.liveState = { platform.liveState() }
+        platform.speed = settings.speed.factor
+
+        let loop = AgentLoop(perceiver: platform.perceiver, actuator: platform.actuator, makeBrain: makeBrain, ui: self,
+                             activity: platform.activity, safety: SafetyPolicy(), config: config) { [weak self] event in
+            sink.handle(event)
+            DispatchQueue.main.async { self?.handleEvent(event, taskID: id) }
+        }
+        let running = RunningTask(id: id, request: request, loop: loop, sink: sink)
+        current = running
+        lastObservation = nil
+        actObservation = nil
+
+        Log.info("task \(id) started: mode \(request.mode.rawValue), model \(request.model), confirm \(request.confirmPolicy.rawValue), prompt \(CommandDescriber.truncate(request.prompt, 120))")
+        pill.begin(prompt: request.prompt, mode: request.mode)
+        setPhase(.thinking)
+        setStopHotkey(active: true)
+
+        running.task = Task { [weak self] in
+            let result = await loop.run(request, id: id)
+            self?.finishTask(result)
+            return result
+        }
+        return .success(running)
+    }
+
+    private func finishTask(_ result: TaskResult) {
+        guard let running = current, running.id == result.id else { return }
+        current = nil
+        do { try store?.finish(result, endedAt: Date()) } catch { Log.error("could not store result of \(result.id): \(error)") }
+        Log.info("task \(result.id) ended: \(result.status.rawValue) after \(String(format: "%.1f", result.seconds)) s, \(result.turns) turns, \(result.actions) actions — \(CommandDescriber.truncate(result.summary, 160))")
+        setStopHotkey(active: false)
+        pill.cancelPrompts()
+        pill.finish(result)
+        overlay.endTask()
+        setPhase(.idle)
+        statusItem.refresh()
+    }
+
+    /// Stops the running task (Esc Esc, Stop button, stop hotkey, menu, IPC). Returns its id.
+    @discardableResult
+    func stopTask(reason: String) -> String? {
+        guard let running = current else { return nil }
+        Log.info("stop requested for task \(running.id) (\(reason))")
+        running.loop.stop()
+        pill.cancelPrompts()
+        return running.id
+    }
+
+    private func setPhase(_ phase: AgentPhase) {
+        self.phase = phase
+        statusItem?.update(phase: phase)
+        let mode = current?.request.mode ?? .doIt
+        pill.setPhase(phase)
+        switch (phase, mode) {
+        case (.thinking, .doIt), (.acting, .doIt): overlay.setControl(.agent)
+        case (.thinking, .guide), (.acting, .guide), (.waitingForUser, .guide): overlay.setControl(.guide)
+        default: overlay.setControl(nil)
+        }
+    }
+
+    private func handleEvent(_ event: AgentEvent, taskID: String) {
+        guard let running = current, running.id == taskID else { return }
+        switch event {
+        case .turnStarted(let turn):
+            running.turns = turn
+            pill.setTurn(turn)
+        case .observed(_, let observation, _):
+            lastObservation = observation
+        case .command(let raw, let outcome):
+            pill.appendCommand(raw: raw, description: CommandDescriber.describe(raw: raw, in: lastObservation, lang: Strings.lang),
+                               outcome: outcome)
+        case .userInterrupted:
+            pill.note(Strings.youTookControl)
+        case .taskStarted, .modelText, .turnEnded, .taskEnded:
+            break
+        }
+    }
+
+    // MARK: - AgentUI
+
+    func phaseChanged(_ phase: AgentPhase) async {
+        guard isBusy else { return }
+        setPhase(phase == .finished ? .idle : phase)
+    }
+
+    func overlay(_ command: Command) async {
+        overlay.draw(command)
+        if case .clear = command {} else { pill.setActivity(CommandDescriber.describe(command, in: lastObservation, lang: Strings.lang)) }
+    }
+
+    func willAct(_ command: Command, at point: Point?) async {
+        pill.setActivity(CommandDescriber.describe(command, in: lastObservation, lang: Strings.lang))
+        overlay.agentWillAct(command, at: point, speed: settings.speed.factor)
+    }
+
+    func say(_ text: String) async {
+        pill.say(text)
+    }
+
+    func confirm(_ question: String) async -> Bool {
+        Log.info("confirm asked: \(CommandDescriber.truncate(question, 160))")
+        let approved = await pill.confirm(question, mode: settings.confirmMode, seconds: settings.countdownSeconds)
+        current?.sink.note("confirm", ["question": question, "approved": approved ? "true" : "false"])
+        Log.info("confirm \(approved ? "approved" : "denied")")
+        await focus.restore()
+        return approved
+    }
+
+    func ask(_ question: String) async -> String? {
+        Log.info("ask: \(CommandDescriber.truncate(question, 160))")
+        let answer = await pill.ask(question)
+        current?.sink.note("ask", ["question": question, "answered": answer == nil ? "false" : "true"])
+        await focus.restore()
+        return answer
+    }
+
+    // MARK: - Menu actions
+
+    func openLogsFolder() {
+        NSWorkspace.shared.open(options.logURL.deletingLastPathComponent())
+    }
+
+    func revealTask(_ id: String) {
+        guard let dir = taskDirectory(id: id) else { return }
+        let trace = dir.appendingPathComponent("trace.jsonl")
+        NSWorkspace.shared.activateFileViewerSelecting([FileManager.default.fileExists(atPath: trace.path) ? trace : dir])
+    }
+
+    func diagnostics() -> IPCDiagnostics {
+        let p = platform.permissions()
+        return IPCDiagnostics(platform: platform.name, accessibility: p.accessibility, screenRecording: p.screenRecording,
+                              postEvent: p.postEvent, hotkey: settings.hotkey, hotkeyRegistered: hotkeyRegistered,
+                              configPath: options.configURL.path, logPath: options.logURL.path,
+                              dataDirectory: options.dataDir.path)
+    }
+}

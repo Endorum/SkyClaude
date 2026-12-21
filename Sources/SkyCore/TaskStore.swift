@@ -266,7 +266,7 @@ public final class TraceWriter: @unchecked Sendable {
             line += ",\(jsonQuoted(name)):\(jsonQuoted(fields[key] ?? ""))"
         }
         line += "}\n"
-        try? handle.seekToEnd()
+        _ = try? handle.seekToEnd()
         try? handle.write(contentsOf: Data(line.utf8))
     }
 

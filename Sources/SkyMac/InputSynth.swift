@@ -14,7 +14,7 @@ public final class MacActuator: Actuator, @unchecked Sendable {
     private let perceiver: ScreenPerceiver
     private let activity: UserActivitySource?
     private let source: CGEventSource?
-    private let lock = NSLock()
+    private let lock = Gate()
     private var heldButton: MouseButton?
     private var heldAt = CGPoint.zero
     private var heldModifiers: [CGKeyCode] = []

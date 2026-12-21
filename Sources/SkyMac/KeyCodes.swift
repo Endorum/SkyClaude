@@ -6,6 +6,15 @@ import Foundation
 /// Marker carried by every CGEvent SkyClaude posts ("SKYC"), so synthetic input can be told from physical input.
 public let skySyntheticEventTag: Int64 = 0x534B5943
 
+/// Plain mutual-exclusion lock. Critical sections are short and never span a suspension point,
+/// so it is safe to take from async code as well.
+public final class Gate: @unchecked Sendable {
+    private let nsLock = NSLock()
+    public init() {}
+    public func lock() { nsLock.lock() }
+    public func unlock() { nsLock.unlock() }
+}
+
 /// A parsed key combination such as "shift+cmd+t".
 public struct KeyCombo: Equatable, Sendable {
     public var modifiers: [String]   // canonical names, in canonical order: ctrl, opt, shift, cmd, fn
@@ -67,7 +76,7 @@ public final class KeyboardLayout: @unchecked Sendable {
     }
     public static let shared = KeyboardLayout()
 
-    private let lock = NSLock()
+    private let lock = Gate()
     private var map: [String: Stroke] = [:]
     private var produced: [Int: String] = [:]     // keyCode | shift << 8 | option << 9 → characters
     private var id = ""

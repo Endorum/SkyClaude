@@ -32,7 +32,7 @@ public final class ScreenPerceiver: NSObject, Perceiver, SCStreamOutput, SCStrea
     /// A blinking caret or a clock digit moves a cell by ~2–4; a button highlight or a new window by far more.
     public var changeThreshold = 6
 
-    private let lock = NSLock()
+    private let lock = Gate()
     private let queue = DispatchQueue(label: "skyclaude.capture", qos: .userInitiated)
     private let ax = AXReader()
     private var stream: SCStream?
@@ -50,6 +50,11 @@ public final class ScreenPerceiver: NSObject, Perceiver, SCStreamOutput, SCStrea
     private var changeSeq: UInt64 = 0
     private var frames = 0
     private var _timings = ObserveTimings()
+    private var _lastChange: ChangeInfo?
+
+    /// Where the most recent detected change was strongest (fractions of the screen) and how strong (0…255).
+    public struct ChangeInfo: Sendable { public var x: Double, y: Double; public var magnitude: Int }
+    public var lastChange: ChangeInfo? { lock.lock(); defer { lock.unlock() }; return _lastChange }
 
     public override init() { super.init() }
 
@@ -145,6 +150,18 @@ public final class ScreenPerceiver: NSObject, Perceiver, SCStreamOutput, SCStrea
         try? await s?.updateContentFilter(filter)
     }
 
+    /// One-shot capture through `SCScreenshotManager`, independent of the stream (also the fallback path).
+    public func screenshot() async throws -> Frame {
+        try await captureOneShot()
+        lock.lock(); let image = latestImage, buffer = latestBuffer, time = latestTime; lock.unlock()
+        let size = ScreenPerceiver.screenSize
+        guard let jpeg = JPEGEncoder.encode(buffer: image == nil ? buffer : nil, image: image,
+                                            width: Int(size.width), height: Int(size.height)) else {
+            throw PerceiverError("no screen frame available")
+        }
+        return Frame(jpeg: jpeg, width: Int(size.width), height: Int(size.height), timestamp: time)
+    }
+
     private func captureOneShot() async throws {
         lock.lock(); var f = filter; lock.unlock()
         if f == nil { f = try await makeFilter().0; lock.lock(); filter = f; lock.unlock() }
@@ -175,7 +192,11 @@ public final class ScreenPerceiver: NSObject, Perceiver, SCStreamOutput, SCStrea
         lock.lock(); defer { lock.unlock() }
         latestBuffer = buffer; latestImage = image; latestTime = Date()
         if let ref = reference {
-            if Fingerprint.maxDifference(ref, fp) >= changeThreshold {
+            let (diff, cell) = Fingerprint.maxDifference(ref, fp)
+            if diff >= changeThreshold {
+                _lastChange = ChangeInfo(x: (Double(cell % ScreenPerceiver.gridWidth) + 0.5) / Double(ScreenPerceiver.gridWidth),
+                                         y: (Double(cell / ScreenPerceiver.gridWidth) + 0.5) / Double(ScreenPerceiver.gridHeight),
+                                         magnitude: diff)
                 reference = fp
                 lastChangeUptime = ProcessInfo.processInfo.systemUptime
                 changeSeq &+= 1
@@ -317,11 +338,15 @@ enum Fingerprint {
         return (0..<(gw * gh)).map { UInt8(counts[$0] > 0 ? sums[$0] / counts[$0] : 0) }
     }
 
-    static func maxDifference(_ a: [UInt8], _ b: [UInt8]) -> Int {
-        guard a.count == b.count else { return 255 }
-        var m = 0
-        for i in 0..<a.count { m = max(m, abs(Int(a[i]) - Int(b[i]))) }
-        return m
+    /// Largest per-cell difference and the index of that cell.
+    static func maxDifference(_ a: [UInt8], _ b: [UInt8]) -> (Int, Int) {
+        guard a.count == b.count else { return (255, 0) }
+        var m = 0, cell = 0
+        for i in 0..<a.count {
+            let d = abs(Int(a[i]) - Int(b[i]))
+            if d > m { m = d; cell = i }
+        }
+        return (m, cell)
     }
 }
 

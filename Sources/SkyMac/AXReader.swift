@@ -84,7 +84,7 @@ final class AXReader: @unchecked Sendable {
     static let budget = 0.3
     static let messagingTimeout: Float = 0.15
 
-    private let lock = NSLock()
+    private let lock = Gate()
     private var handles: [Int: AXUIElement] = [:]
 
     func handle(_ id: Int) -> AXUIElement? { lock.lock(); defer { lock.unlock() }; return handles[id] }
@@ -172,7 +172,15 @@ final class AXReader: @unchecked Sendable {
         if role == "AXCell", inRow { short = nil }
         let secure = subrole == "AXSecureTextField"
 
+        // An open context menu is a child AXMenu of the element it belongs to — even of "leaf" elements.
+        func walkOpenMenus() {
+            for c in axElements(a.v[9]).prefix(8) where (axString(axAttr(c, kAXRoleAttribute)) ?? "") == "AXMenu" {
+                walk(c, depth: depth + 1, clip: w.screen, sink: nil, inRow: false, w)
+            }
+        }
+
         if role == "AXStaticText" {
+            walkOpenMenus()
             let text = AXReader.clean(axString(a.v[4]) ?? axString(a.v[2]), 60)
             if let s = sink {
                 if !text.isEmpty, w.raws[s].title.count < 60 {
@@ -217,9 +225,10 @@ final class AXReader: @unchecked Sendable {
             }
             if short == "row" { nextInRow = true }
         }
-        if AXReader.leafRoles.contains(role) { return }
-        if (short == "button" || short == "link" || short == "tab" || short == "radio"), nextSink == nil { return }
-        // A separator menu item or a closed submenu has nothing to offer.
+        if AXReader.leafRoles.contains(role) { walkOpenMenus(); return }
+        if (short == "button" || short == "link" || short == "tab" || short == "radio"), nextSink == nil {
+            walkOpenMenus(); return
+        }
 
         var children = axElements(a.v[9])
         if role == "AXTable" || role == "AXOutline" || role == "AXList" {

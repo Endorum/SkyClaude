@@ -328,6 +328,13 @@ final class Bench: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextV
         status.frame = NSRect(x: 16, y: 452, width: 728, height: 20)
         status.lineBreakMode = .byTruncatingTail
         status.setAccessibilityLabel("Status")
+        let context = NSMenu(title: "Status")
+        for title in ["Reset status", "Stamp status"] {
+            let item = NSMenuItem(title: title, action: #selector(contextChosen(_:)), keyEquivalent: "")
+            item.target = self
+            context.addItem(item)
+        }
+        status.menu = context
         root.addSubview(status)
         window.makeFirstResponder(nil)
     }
@@ -342,6 +349,7 @@ final class Bench: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextV
         writeState()
     }
 
+    @objc func contextChosen(_ sender: NSMenuItem) { emit(["event": "context", "item": sender.title]) }
     @objc func buttonClicked(_ sender: NSButton) {
         counts[sender.title, default: 0] += 1
         emit(["event": "button", "name": sender.title])

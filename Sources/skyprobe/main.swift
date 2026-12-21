@@ -235,16 +235,48 @@ func cmdWaitChange() async -> Int32 {
     out("ready")
     let t0 = now()
     let changed = await perceiver.waitForChange(timeout: timeout)
-    out(jsonString(["changed": changed, "ms": ms(now() - t0)]))
+    var result: [String: Any] = ["changed": changed, "ms": ms(now() - t0)]
+    if changed, let c = perceiver.lastChange {
+        let size = ScreenPerceiver.screenSize
+        result["at"] = [Int(c.x * Double(size.width)), Int(c.y * Double(size.height))]
+        result["magnitude"] = c.magnitude
+    }
+    out(jsonString(result))
     perceiver.stop()
     return 0
+}
+
+func cmdScreenshot() async -> Int32 {
+    guard let path = args.first else { err("usage: skyprobe screenshot out.jpg"); return 2 }
+    do {
+        let t0 = now()
+        let frame = try await ScreenPerceiver().screenshot()
+        try frame.jpeg.write(to: URL(fileURLWithPath: path))
+        out(jsonString(["width": frame.width, "height": frame.height, "bytes": frame.jpeg.count, "ms": ms(now() - t0)]))
+        return 0
+    } catch { err("error: \(error)"); return 1 }
+}
+
+/// Posts Esc twice WITHOUT the synthetic tag, i.e. indistinguishable from the human for the monitor
+/// (unless `noted`, where `noteSyntheticInput()` precedes each event). Test hook for the monitor.
+func injectUntaggedEscapes(monitor: PhysicalInputMonitor, noted: Bool) async {
+    for _ in 0..<2 {
+        for down in [true, false] {
+            if noted { monitor.noteSyntheticInput() }
+            CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: down)?.post(tap: .cghidEventTap)
+            try? await Task.sleep(nanoseconds: 30_000_000)
+        }
+        try? await Task.sleep(nanoseconds: 150_000_000)
+    }
 }
 
 func cmdMonitor() async -> Int32 {
     let seconds = takeOption("--seconds").flatMap(Double.init) ?? 5
     let quietOutput = takeFlag("--quiet")
+    let inject = takeOption("--inject-esc")       // "raw" | "noted"
+    let requireApp = takeOption("--require-app")
     let monitor = PhysicalInputMonitor()
-    let lock = NSLock()
+    let lock = Gate()
     var doubleEscapes = 0
     var kinds: [String: Int] = [:]
     monitor.onEvent = { kind, physical in
@@ -258,6 +290,13 @@ func cmdMonitor() async -> Int32 {
     monitor.onDoubleEscape = { lock.lock(); doubleEscapes += 1; lock.unlock(); out("double-escape") }
     guard monitor.start() else { err("error: could not create the event tap (Input Monitoring / Accessibility not granted)"); return 1 }
     out("ready")
+    if let inject {
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        if let requireApp, (frontmostApplication()?.localizedName ?? "") != requireApp {
+            err("error: frontmost app is not \(requireApp) — not sending input"); return 3
+        }
+        await injectUntaggedEscapes(monitor: monitor, noted: inject == "noted")
+    }
     try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
     monitor.stop()
     let c = monitor.counts
@@ -359,10 +398,11 @@ func cmdHotkey() async -> Int32 {
     let seconds = takeOption("--seconds").flatMap(Double.init) ?? 3
     let trigger = takeFlag("--trigger")
     guard let combo = args.first else { err("usage: skyprobe hotkey COMBO [--seconds N] [--trigger]"); return 2 }
-    let lock = NSLock()
-    var fired = 0
+    let lock = Gate()
+    final class Counter: @unchecked Sendable { var value = 0 }
+    let counter = Counter()
     let registered: Bool = await MainActor.run {
-        guard let hk = GlobalHotkey(combo: combo, handler: { lock.lock(); fired += 1; lock.unlock() }) else { return false }
+        guard let hk = GlobalHotkey(combo: combo, handler: { lock.lock(); counter.value += 1; lock.unlock() }) else { return false }
         keptHotkey = hk
         return hk.register()
     }
@@ -373,16 +413,38 @@ func cmdHotkey() async -> Int32 {
     }
     let t0 = now()
     while now() - t0 < seconds {
-        lock.lock(); let f = fired; lock.unlock()
+        lock.lock(); let f = counter.value; lock.unlock()
         if f > 0 && trigger { break }
         try? await Task.sleep(nanoseconds: 20_000_000)
     }
     await MainActor.run { keptHotkey?.unregister() }
-    lock.lock(); let f = fired; lock.unlock()
+    lock.lock(); let f = counter.value; lock.unlock()
     out(jsonString(["registered": true, "fired": f]))
     return f > 0 ? 0 : 1
 }
 var keptHotkey: GlobalHotkey?
+
+/// Raw accessibility tree of the frontmost app (roles only), for debugging the outline.
+func cmdAXDump() -> Int32 {
+    let maxDepth = takeOption("--depth").flatMap(Int.init) ?? 4
+    guard let running = frontmostApplication() else { return 1 }
+    let app = AXUIElementCreateApplication(running.processIdentifier)
+    func attr(_ el: AXUIElement, _ name: String) -> CFTypeRef? {
+        var v: CFTypeRef?
+        return AXUIElementCopyAttributeValue(el, name as CFString, &v) == .success ? v : nil
+    }
+    func line(_ el: AXUIElement, _ depth: Int, _ tag: String = "") {
+        let role = attr(el, kAXRoleAttribute) as? String ?? "?"
+        let sub = attr(el, kAXSubroleAttribute) as? String ?? ""
+        let title = attr(el, kAXTitleAttribute) as? String ?? ""
+        out(String(repeating: "  ", count: depth) + "\(tag)\(role) \(sub) \(quoted(title))")
+        guard depth < maxDepth, let kids = attr(el, kAXChildrenAttribute) as? [AXUIElement] else { return }
+        for k in kids.prefix(12) { line(k, depth + 1) }
+    }
+    line(app, 0)
+    if let f = attr(app, kAXFocusedUIElementAttribute) { line(f as! AXUIElement, 0, "focused: ") }
+    return 0
+}
 
 func cmdLayout() -> Int32 {
     var strokes: [String: Any] = [:]
@@ -413,9 +475,12 @@ usage: skyprobe <command>
   settle [--quiet S] [--timeout S]       wait until the screen is quiet
   waitchange [--timeout S]               wait until the screen changes
   monitor --seconds N [--quiet]          physical vs. synthetic input events, double-escape
+          [--inject-esc raw|noted --require-app NAME]   (test hook: post two untagged Esc presses)
+  screenshot out.jpg                     one-shot capture (the stream's fallback path)
   fps --seconds N [--wiggle]             capture frame rate and observe latency split
   overlaytest                            verify that our own windows are excluded from capture
   hotkey COMBO [--seconds N] [--trigger] register a global hotkey (and optionally press it)
+  axdump [--depth N]                     raw accessibility tree of the frontmost app
   layout [CHAR…]                         active keyboard layout and key strokes for characters
   release                                lift any held mouse button / modifier
 """
@@ -433,10 +498,12 @@ Task.detached {
     case "settle": code = await cmdSettle()
     case "waitchange": code = await cmdWaitChange()
     case "monitor": code = await cmdMonitor()
+    case "screenshot": code = await cmdScreenshot()
     case "fps": code = await cmdFPS()
     case "overlaytest": code = await cmdOverlayTest()
     case "hotkey": code = await cmdHotkey()
     case "layout": code = cmdLayout()
+    case "axdump": code = cmdAXDump()
     case "release": code = await cmdRelease()
     default: print(usage); code = 2
     }

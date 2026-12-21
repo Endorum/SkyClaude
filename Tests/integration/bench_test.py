@@ -609,13 +609,20 @@ def wait_for_change_and_settle():
     ensure_frontmost()
     act("move 700,640")
     # 1) nothing happens → no change (a blinking caret / clock / terminal spinner must not count)
-    quiet = None
-    for _ in range(3):
+    # Other windows (e.g. a terminal printing output behind the bench) may really change: retry, and say where.
+    quiet, seen = None, []
+    for _ in range(6):
         rc, r = probe_json("waitchange", "--timeout", "1.0")
         if r["changed"] is False:
             quiet = r
             break
-    assert quiet is not None, "waitForChange reported a change three times while nothing was happening"
+        seen.append((r.get("at"), r.get("magnitude")))
+    w = frame_of("window")
+    inside = [s for s in seen if s[0] and w[0] <= s[0][0] <= w[0] + w[2] and w[1] <= s[0][1] <= w[1] + w[3]]
+    assert not inside, f"waitForChange saw changes inside the idle bench window (at, magnitude): {inside}"
+    assert quiet is not None, f"screen outside the bench kept changing, cannot test the quiet case: {seen}"
+    if seen:
+        notes.append(f"waitForChange: {len(seen)} real change(s) elsewhere on screen before a quiet second: {seen}")
     assert quiet["ms"] >= 950, quiet
     # 2) opening a menu is a change, reported quickly
     p = subprocess.Popen([PROBE, "waitchange", "--timeout", "5"], stdout=subprocess.PIPE, text=True)
@@ -669,6 +676,52 @@ def synthetic_input_is_not_physical():
     assert r["physical"] == 0, f"synthetic input was classified as physical (or someone touched the Mac): {r['kinds']}"
     assert r["doubleEscape"] == 0
     notes.append(f"input monitor: {r['synthetic']} synthetic events ignored, {r['physical']} physical")
+
+
+@test
+def untagged_input_counts_as_physical_and_double_escape_fires():
+    ensure_frontmost()
+    act(f"click {pt(centre(frame_of('ClickPad')))}")          # Esc lands on the click pad, which only logs it
+    wait_state(lambda s: s["focused"] == "ClickPad")
+    rc, r = probe_json("monitor", "--seconds", "0.5", "--quiet", "--inject-esc", "raw", "--require-app", BENCH)
+    assert rc == 0, r
+    assert r["kinds"].get("physical.keyDown") == 2, f"two untagged key presses should count as physical: {r}"
+    assert r["doubleEscape"] == 1, f"Esc Esc within 1 s must fire onDoubleEscape exactly once: {r}"
+    assert r["secondsSinceUserInput"] < 2, r
+    # the same events announced through noteSyntheticInput() within 50 ms are ours → ignored
+    rc, r = probe_json("monitor", "--seconds", "0.5", "--quiet", "--inject-esc", "noted", "--require-app", BENCH)
+    assert rc == 0, r
+    assert r["physical"] == 0 and r["doubleEscape"] == 0 and r["kinds"].get("synthetic.keyDown") == 2, r
+    assert r["secondsSinceUserInput"] > 1000, r
+
+
+@test
+def context_menu_appears_in_outline():
+    ensure_frontmost()
+    f = frame_of("Status")
+    act(f"right_click {int(f[0] + 40)},{int(f[1] + f[3] / 2)}", "wait 0.5")
+    o = observe()
+    item = find(o, "menuitem", "Stamp status")
+    find(o, "menuitem", "Reset status")
+    m = mark()
+    act(f"press #{item['id']}")
+    new = wait_events(m, lambda e: e["event"] == "context")
+    assert new[-1]["item"] == "Stamp status", new
+    time.sleep(0.3)
+    assert not [e for e in observe()["elements"] if e["role"] == "menuitem"], "menu items listed after the menu closed"
+
+
+@test
+def one_shot_screenshot_fallback():
+    ensure_frontmost()
+    img = os.path.join(ARGS.out, "oneshot.jpg")
+    rc, r = probe_json("screenshot", img)
+    assert rc == 0
+    o = observe()
+    assert list(jpeg_size(img)) == [int(o["screen"][0]), int(o["screen"][1])], f"one-shot image is {jpeg_size(img)}"
+    pad = Bitmap(img).mean(frame_of("ClickPad")[0] + 20, frame_of("ClickPad")[1] + 150, 80, 50)
+    assert pad[0] < 70 and abs(pad[1] - 153) < 45 and abs(pad[2] - 153) < 45, f"click pad is not teal in the one-shot: {pad}"
+    notes.append(f"one-shot screenshot (fallback path): {r['ms']} ms")
 
 
 @test

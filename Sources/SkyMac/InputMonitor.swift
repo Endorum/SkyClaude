@@ -15,7 +15,7 @@ public final class PhysicalInputMonitor: UserActivitySource, @unchecked Sendable
     /// Diagnostic hook: every event seen by the tap, with `physical == false` for ignored synthetic ones.
     public var onEvent: ((_ kind: Kind, _ physical: Bool) -> Void)?
 
-    private let lock = NSLock()
+    private let lock = Gate()
     private var lastPhysical = 0.0          // systemUptime; 0 = never
     private var lastSynthetic = 0.0
     private var lastEscape = 0.0

@@ -20,7 +20,8 @@ func makeObservation(bundleID: String = "com.example.app", elements: [AXElementI
 final class FakePerceiver: Perceiver, @unchecked Sendable {
     let observation: Locked<Observation>
     let observeCount = Locked(0)
-    let changeAnswers = Locked<[Bool]>([])     // consumed per waitForChange call; default true
+    let changeAnswers = Locked<[Bool]>([])     // consumed per waitForChange call, then `defaultChange`
+    let defaultChange = Locked(true)
     let waitForChangeCalls = Locked(0)
     let failObserve = Locked(false)
     init(_ obs: Observation = makeObservation()) { observation = Locked(obs) }
@@ -32,7 +33,8 @@ final class FakePerceiver: Perceiver, @unchecked Sendable {
     func waitForSettle(quiet: Double, timeout: Double) async {}
     func waitForChange(timeout: Double) async -> Bool {
         waitForChangeCalls.mutate { $0 += 1 }
-        return changeAnswers.mutate { $0.isEmpty ? true : $0.removeFirst() }
+        let fallback = defaultChange.get()
+        return changeAnswers.mutate { $0.isEmpty ? fallback : $0.removeFirst() }
     }
 }
 

@@ -51,9 +51,15 @@ public final class AgentLoop: @unchecked Sendable {
     /// Runs one task to completion. Call `stop()` from anywhere to end it early.
     public func run(_ request: TaskRequest, id: String = UUID().uuidString) async -> TaskResult {
         let task = Task { await self.loop(request, id: id) }
-        lock.lock(); runningTask = task; let stopNow = stopRequested; lock.unlock()
-        if stopNow { task.cancel() }
+        if register(task) { task.cancel() }
         return await task.value
+    }
+
+    /// Remembers the running task; returns true if a stop was already requested.
+    private func register(_ task: Task<TaskResult, Never>) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        runningTask = task
+        return stopRequested
     }
 
     public func stop() {
@@ -214,7 +220,10 @@ public final class AgentLoop: @unchecked Sendable {
     private func handle(_ line: ParsedLine, request: TaskRequest, obs: Observation, turn: inout TurnState) async {
         let raw = line.raw
         if turn.end != nil { return }                       // anything after look/done/fail/ask is dropped
-        if turn.aborted || isStopped { record(raw, "skipped: not executed", &turn); return }
+        if turn.aborted || isStopped {
+            if case .success(.look) = line.result { return }     // nothing to report for a dropped `look`
+            record(raw, "skipped: not executed", &turn); return
+        }
 
         let command: Command
         switch line.result {

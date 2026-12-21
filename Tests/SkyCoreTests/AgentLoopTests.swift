@@ -170,16 +170,17 @@ private let passwordField = AXElementInfo(id: 2, role: "textfield", title: "Pass
     }
 
     @Test func stopEndsARunningTask() async {
-        let rig = Rig([])
-        let loop = rig.loop()
+        let rig = Rig()
+        let loop = AgentLoop(perceiver: rig.perceiver, actuator: rig.actuator, makeBrain: { _ in
+            let b = ScriptedBrain([]); b.hang.set(true); rig.brains.mutate { $0.append(b) }; return b
+        }, ui: rig.ui, config: rig.config)
         async let result = loop.run(TaskRequest(prompt: "x"), id: "t")
-        // wait until the brain exists, then make it hang forever on its first send
-        while rig.brains.get().isEmpty { try? await Task.sleep(nanoseconds: 1_000_000) }
-        rig.brains.get()[0].hang.set(true)
-        try? await Task.sleep(nanoseconds: 30_000_000)
+        // wait until the model call is in flight, then stop
+        while rig.brains.get().first?.received.get().isEmpty ?? true { try? await Task.sleep(nanoseconds: 1_000_000) }
         loop.stop()
         let r = await result
         #expect(r.status == .stopped)
+        #expect(rig.brains.get()[0].shutdowns.get() == 1)
     }
 
     @Test func stopBeforeRunReturnsStoppedImmediately() async {
@@ -284,7 +285,7 @@ private let passwordField = AXElementInfo(id: 2, role: "textfield", title: "Pass
 
     @Test func guideModeEndsAfterTwoIdleWaits() async {
         let rig = Rig(Array(repeating: "circle 1,1 5\nlook", count: 5))
-        rig.perceiver.changeAnswers.set(Array(repeating: false, count: 50))
+        rig.perceiver.defaultChange.set(false)
         rig.config.guideWaitSeconds = 0.05
         let r = await rig.run(TaskRequest(prompt: "how", mode: .guide))
         #expect(r.status == .stopped)

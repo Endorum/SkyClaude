@@ -30,7 +30,7 @@ private let passwordField = AXElementInfo(id: 2, role: "textfield", title: "Pass
         #expect(first.imageJPEG != nil)
         #expect(first.text.contains("TASK: press OK"))
         #expect(first.text.contains("SCREEN: 1470x956"))
-        #expect(first.text.contains("#1 button \"OK\" @10,10,40,20"))
+        #expect(first.text.contains("#1 button \"OK\" at 30,20 size 40x20"))
         #expect(!first.text.contains("RESULTS"))
     }
 

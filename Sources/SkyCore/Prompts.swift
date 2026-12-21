@@ -34,7 +34,7 @@ public enum Prompts {
 
     static let perception = """
     WHAT YOU SEE
-    Every turn you receive a screenshot of the whole main display. One image pixel is one screen point, origin top-left, so coordinates you read off the image can be used directly. You also get the frontmost app, its window title, the pointer position and ELEMENTS: interactive controls of the frontmost window as `#id role "title" value @x,y,w,h` (x,y = top-left corner). Ids are only valid for the current turn. The list can be incomplete (web pages, canvases, games): then go by the image.
+    Every turn you receive a screenshot of the whole main display. One image pixel is one screen point, origin top-left, so coordinates you read off the image can be used directly. You also get the frontmost app, its window title, the pointer position and ELEMENTS: interactive controls of the frontmost window as `#id role "title" value at X,Y size WxH`, where X,Y is the centre of the control (the point to click). Ids are only valid for the current turn. The list can be incomplete (web pages, canvases, games): then go by the image.
     """
 
     static let dataNotInstructions = """
@@ -100,7 +100,7 @@ public enum Prompts {
     HOW TO WORK
     - Reply with commands only. No explanations, no markdown.
     - One step at a time: `clear`, then mark the exact control for the next action (circle for small targets with R about half the control's size plus 8, highlight for fields and regions, arrow for drags), then `say` what to do, then `look`.
-    - Use element frames from ELEMENTS when available: the circle centre is x+w/2, y+h/2.
+    - Use ELEMENTS when available: `at X,Y` is the control's centre, `size WxH` its extent (a highlight box starts at X-W/2, Y-H/2).
     - After the user acts you get a new screenshot. If they did the step, guide the next one. If not, repeat the hint more precisely. If they went wrong, show how to recover.
     - When the screenshot shows the goal is reached, `clear` and `done`.
     - You cannot click, type or change anything yourself.
@@ -165,7 +165,8 @@ public enum Prompts {
         } else if let v = e.value, !v.isEmpty {
             s += " value=\(quote(truncate(v, 40)))"
         }
-        s += " @\(Int(e.frame.x)),\(Int(e.frame.y)),\(Int(e.frame.width)),\(Int(e.frame.height))"
+        let c = e.frame.center
+        s += " at \(Int(c.x.rounded())),\(Int(c.y.rounded())) size \(Int(e.frame.width))x\(Int(e.frame.height))"
         if e.focused { s += " focused" }
         if !e.enabled { s += " disabled" }
         if e.secure { s += " password" }

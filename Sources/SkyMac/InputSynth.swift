@@ -244,6 +244,18 @@ public final class MacActuator: Actuator, @unchecked Sendable {
         for ch in text {
             if ch == "\n" || ch == "\r\n" || ch == "\r" { try await flush(); try await tap(kVK_Return); continue }
             if ch == "\t" { try await flush(); try await tap(kVK_Tab); continue }
+            // Characters that exist on the current keyboard layout are sent as real key strokes (key code +
+            // Shift), so apps that read key codes rather than text — Calculator, games, terminals — get the
+            // right key. Everything else (emoji, other scripts, Option-layer symbols) is injected as text.
+            if let stroke = KeyboardLayout.shared.stroke(for: String(ch)), !stroke.option {
+                try await flush()
+                let flags: CGEventFlags = stroke.shift ? .maskShift : []
+                try postKey(stroke.keyCode, down: true, flags: flags, characters: String(ch))
+                try await pause(0.002)
+                try postKey(stroke.keyCode, down: false, flags: flags, characters: String(ch))
+                try await pause(0.002)
+                continue
+            }
             let n = String(ch).utf16.count
             if units + n > 20 { try await flush() }
             chunk.append(ch); units += n

@@ -180,9 +180,10 @@ def _(r):
 @scenario("calculator", "Use the Calculator app to compute 17 times 23.",
           setup=lambda: quit_app("Calculator"), teardown=lambda: quit_app("Calculator"))
 def _(r):
-    out = probe_observe()
-    head = out.splitlines()[0] if out else ""
-    return "391" in out and ("Calculator" in head or "Rechner" in head), out[:200]
+    # The display is not in the interactive outline; read the whole accessibility tree instead.
+    dump = sh(BIN / "skyprobe", "axdump", timeout=20).stdout
+    head = front_app()
+    return "391" in dump and ("Calculator" in head or "Rechner" in head), f"{head} / 391 in ax tree: {'391' in dump}"
 
 
 def finder_setup():

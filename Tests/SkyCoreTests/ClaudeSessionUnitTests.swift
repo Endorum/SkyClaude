@@ -221,3 +221,12 @@ private func collect(_ stream: AsyncThrowingStream<BrainEvent, Error>) async thr
     }
     #expect(gone)
 }
+
+@Test func childEnvironmentDropsAPIKeysUnlessOptedInAndKeepsSignInSelectors() {
+    let base = ["PATH": "/bin", "ANTHROPIC_API_KEY": "k", "ANTHROPIC_BASE_URL": "u", "CLAUDE_CONFIG_DIR": "/c",
+                "CLAUDE_CODE_OAUTH_TOKEN": "t", "CLAUDECODE": "1"]
+    let env = ClaudeSession.childEnvironment(from: base)
+    #expect(env == ["PATH": "/bin", "CLAUDE_CONFIG_DIR": "/c", "CLAUDE_CODE_OAUTH_TOKEN": "t"])
+    var opted = base; opted["SKYCLAUDE_ALLOW_API_KEY"] = "1"
+    #expect(ClaudeSession.childEnvironment(from: opted)["ANTHROPIC_API_KEY"] == "k")
+}

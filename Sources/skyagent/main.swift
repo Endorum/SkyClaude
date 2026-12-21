@@ -28,6 +28,7 @@ let prompt = args.removeFirst()
 var model = "haiku", mode = TaskMode.doIt, confirm = ConfirmPolicy.deny
 var maxTurns = 40, maxSeconds = 240.0, traceDir: String?, json = false, speed = 1.0, noAX = false
 var protected: [String] = []
+var guideWait: Double?
 while !args.isEmpty {
     let flag = args.removeFirst()
     func value() -> String { guard !args.isEmpty else { usage() }; return args.removeFirst() }
@@ -42,11 +43,12 @@ while !args.isEmpty {
     case "--speed": speed = Double(value()) ?? speed
     case "--no-ax": noAX = true
     case "--protect": protected.append(value())
+    case "--guide-wait": guideWait = Double(value())
     default: usage()
     }
 }
 
-func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
+@Sendable func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
 
 /// Console stand-in for the app UI: prints what the app would show.
 final class ConsoleUI: AgentUI, @unchecked Sendable {
@@ -82,12 +84,13 @@ Task {
 
     let trace: TraceWriter? = traceDir.flatMap { try? TraceWriter(directory: URL(fileURLWithPath: $0)) }
     var config = AgentConfig()
+    if let guideWait { config.guideWaitSeconds = guideWait }
     config.liveState = {
         let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
         return LiveState(bundleID: front, secureInputActive: SecureInput.isActive())
     }
     let started = Date()
-    func stamp() -> String { String(format: "%6.2fs", Date().timeIntervalSince(started)) }
+    @Sendable func stamp() -> String { String(format: "%6.2fs", Date().timeIntervalSince(started)) }
     let perceiver: Perceiver = noAX ? NoOutlinePerceiver(screen) : screen
 
     let loop = AgentLoop(perceiver: perceiver, actuator: actuator, makeBrain: { ClaudeSession(config: $0) },

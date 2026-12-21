@@ -233,6 +233,12 @@ public extension Command {
 
         switch verb {
         case "click", "doubleclick", "tripleclick", "rightclick":
+            // `click #12` is a common slip for `press #12`: accept it for plain left clicks.
+            if verb == "click", a.rest.drop(while: { $0 == " " }).hasPrefix("#") {
+                let id = try a.id()
+                try a.end()
+                return .press(id)
+            }
             let p = try a.point()
             var count = verb == "doubleclick" ? 2 : verb == "tripleclick" ? 3 : 1
             a.skipSpaces()
@@ -419,7 +425,7 @@ public final class StreamingLineParser {
     /// nil for lines that are skipped (blank, code fences, `//` comments).
     static func parseLine(_ line: String) -> ParsedLine? {
         let raw = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !raw.isEmpty, !raw.hasPrefix("```"), !raw.hasPrefix("//") else { return nil }
+        guard !raw.isEmpty, !raw.hasPrefix("```"), !raw.hasPrefix("//"), raw.lowercased() != "<br>", raw.lowercased() != "<br/>" else { return nil }
         var body = Substring(raw)
         if body.hasPrefix("- ") || body.hasPrefix("* ") {
             body = body.dropFirst(2).drop(while: { $0 == " " || $0 == "\t" })

@@ -40,13 +40,18 @@ public struct SafetyPolicy: Sendable {
         "org.keepassxc.keepassxc", "com.apple.systempreferences.passwordsettings",
     ]
 
+    /// Words on a button/menu item/link that mean "this affects other people or money". Deliberately narrow:
+    /// generic words such as "delete" or "reset" also label harmless controls (Calculator's "Clear all" is
+    /// "Alles löschen" in German), so destructive file/data operations are left to the model's `confirm` rule.
     public static let defaultSensitiveWords: [String] = [
         // English
-        "send", "delete", "remove", "erase", "pay", "buy", "purchase", "order", "checkout", "publish", "post",
-        "submit", "transfer", "empty trash", "confirm purchase", "place order", "unsubscribe", "format", "reset",
+        "send", "send now", "pay", "pay now", "buy", "buy now", "purchase", "checkout", "place order", "order now",
+        "publish", "post", "tweet", "submit", "transfer", "empty trash", "delete all", "erase all", "unsubscribe",
+        "delete permanently", "delete immediately",
         // German
-        "senden", "absenden", "löschen", "entfernen", "bezahlen", "zahlen", "kaufen", "bestellen",
-        "veröffentlichen", "posten", "überweisen", "papierkorb entleeren", "zurücksetzen", "formatieren",
+        "senden", "absenden", "bezahlen", "jetzt bezahlen", "kaufen", "jetzt kaufen", "bestellen",
+        "zahlungspflichtig bestellen", "veröffentlichen", "posten", "überweisen", "papierkorb entleeren",
+        "alle löschen", "endgültig löschen", "sofort löschen",
     ]
 
     /// Decides whether `command` may run.

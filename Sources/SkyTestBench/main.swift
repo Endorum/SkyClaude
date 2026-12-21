@@ -75,6 +75,8 @@ final class DropZoneView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         NSColor(srgbRed: 1.0, green: 0.55, blue: 0.0, alpha: 1).setFill()
         bounds.fill()
+        ("Drop zone" as NSString).draw(at: NSPoint(x: 8, y: 6), withAttributes: [
+            .font: NSFont.boldSystemFont(ofSize: 13), .foregroundColor: NSColor.black])
         guard path.count > 1 else { return }
         let p = NSBezierPath()
         p.move(to: path[0])
@@ -113,6 +115,8 @@ final class ClickPadView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         NSColor(srgbRed: 0.0, green: 0.6, blue: 0.6, alpha: 1).setFill()
         bounds.fill()
+        ("Click pad" as NSString).draw(at: NSPoint(x: 8, y: 6), withAttributes: [
+            .font: NSFont.boldSystemFont(ofSize: 13), .foregroundColor: NSColor.black])
         if window?.firstResponder === self {
             NSColor.white.setStroke()
             let p = NSBezierPath(rect: bounds.insetBy(dx: 2, dy: 2)); p.lineWidth = 2; p.stroke()

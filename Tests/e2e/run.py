@@ -181,7 +181,8 @@ def _(r):
           setup=lambda: quit_app("Calculator"), teardown=lambda: quit_app("Calculator"))
 def _(r):
     out = probe_observe()
-    return "391" in out and "Calculator" in out.splitlines()[0] or "Rechner" in out.splitlines()[0] and "391" in out, out[:400]
+    head = out.splitlines()[0] if out else ""
+    return "391" in out and ("Calculator" in head or "Rechner" in head), out[:200]
 
 
 def finder_setup():
@@ -226,6 +227,8 @@ def run_scenario(sc, model, variant, out_dir, rep, max_seconds):
         sc["setup"]()
     cmd = [str(BIN / "skyagent"), "run", sc["prompt"], "--model", model, "--mode", sc["mode"], "--json",
            "--trace-dir", str(trace), "--max-seconds", str(max_seconds), "--protect", "com.apple.Terminal"]
+    if sc["mode"] == "guide":
+        cmd += ["--guide-wait", "4"]
     if variant == "no-ax":
         cmd.append("--no-ax")
     started = time.time()
@@ -290,7 +293,7 @@ def main():
             for rep in range(1, a.n + 1):
                 r = run_scenario(sc, a.model, a.variant, out_dir, rep, a.max_seconds)
                 results.append(r)
-                print(f"{'PASS' if r['passed'] else 'FAIL'}  {r['name']:18} #{rep}  {r['status']:10} {r['turns']:>2} turns {r['seconds']:>6}s  ${r['cost']:<7} {r['detail'][:110]}", flush=True)
+                print(f"{'PASS' if r['passed'] else 'FAIL'}  {r['name']:18} #{rep}  {r['status']:10} {r['turns']:>2} turns {r['seconds']:>6}s  ${r['cost']:<7} {r['detail'][:110]}".replace(chr(10), ' '), flush=True)
     finally:
         Bench.stop()
         (out_dir / "results.json").write_text(json.dumps(results, indent=1, ensure_ascii=False))

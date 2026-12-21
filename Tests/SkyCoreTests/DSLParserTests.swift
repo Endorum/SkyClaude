@@ -416,3 +416,14 @@ private func message(_ line: String) -> String {
         #expect(commands(sp.feed("nb\"\n")) == [.type("a\nb")])
     }
 }
+
+@Test func clickOnAnElementIdIsTreatedAsPress() throws {
+    #expect(try Command.parse("click #5") == .press(5))
+    #expect(try Command.parse("click 5,6") == .click(Point(x: 5, y: 6), button: .left, count: 1))
+}
+
+@Test func htmlBreaksAreSkippedByTheStreamingParser() {
+    let p = StreamingLineParser()
+    let lines = p.feed("press #5\n<br>\n<br/>\nlook\n")
+    #expect(lines.map(\.raw) == ["press #5", "look"])
+}

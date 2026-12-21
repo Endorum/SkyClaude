@@ -301,6 +301,7 @@ public struct TaskResult: Codable, Sendable {
 public enum AgentEvent: Sendable {
     case taskStarted(id: String, request: TaskRequest)
     case turnStarted(turn: Int)
+    case observed(turn: Int, observation: Observation, message: String)   // what the model is shown this turn (frame, outline, text)
     case modelText(String)                                   // raw streamed text
     case command(raw: String, outcome: String)               // "ok" | "error: …" | "skipped: …"
     case userInterrupted

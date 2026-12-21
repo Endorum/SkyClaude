@@ -106,7 +106,7 @@ public final class AgentLoop: @unchecked Sendable {
             }
 
             if brain == nil || contextTokens > config.contextTokenBudget {
-                if let old = brain { await old.shutdown() }
+                if let old = brain { retire(old) }
                 let fresh = makeBrain(BrainConfig(model: request.model, systemPrompt: Prompts.system(mode: request.mode)))
                 do { try await fresh.start() } catch {
                     final = (.failed, "Could not start Claude: \(error)"); break
@@ -128,6 +128,7 @@ public final class AgentLoop: @unchecked Sendable {
                                            results: needTask ? [] : results, notes: notes, observation: obs)
             needTask = false
             notes = []
+            onEvent(.observed(turn: turns, observation: obs, message: text))
             contextTokens += Prompts.estimateTokens(text: text, frame: obs.frame)
 
             let turnStarted = Date()
@@ -152,7 +153,7 @@ public final class AgentLoop: @unchecked Sendable {
                 if isStopped { final = (.stopped, "Stopped by the user."); }
                 else {
                     brainFailures += 1
-                    await activeBrain.shutdown()
+                    retire(activeBrain)
                     brain = nil
                     if brainFailures >= config.maxBrainFailures {
                         final = (.failed, "Claude stopped responding: \(error)")
@@ -199,7 +200,7 @@ public final class AgentLoop: @unchecked Sendable {
             }
         }
 
-        if let b = brain { await b.shutdown() }
+        if let b = brain { retire(b) }
         await actuator.releaseAll()
         if request.mode == .guide { await ui.overlay(.clear) }
         let (status, summary) = final ?? (.failed, "Ended unexpectedly.")
@@ -208,6 +209,11 @@ public final class AgentLoop: @unchecked Sendable {
         onEvent(.taskEnded(result))
         await ui.phaseChanged(.finished)
         return result
+    }
+
+    /// Shuts a session down off the hot path (the CLI needs up to a second to exit).
+    private func retire(_ brain: Brain) {
+        Task.detached { await brain.shutdown() }
     }
 
     // MARK: - Lines

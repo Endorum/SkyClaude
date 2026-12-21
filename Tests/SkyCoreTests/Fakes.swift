@@ -151,3 +151,12 @@ final class Rig: @unchecked Sendable {
     }
     func message(_ brain: Int, _ index: Int) -> String { brains.get()[brain].received.get()[index].text }
 }
+
+/// Polls a condition for up to a second (for effects that happen off the hot path).
+func eventually(_ condition: @Sendable () -> Bool) async -> Bool {
+    for _ in 0..<200 {
+        if condition() { return true }
+        try? await Task.sleep(nanoseconds: 5_000_000)
+    }
+    return condition()
+}

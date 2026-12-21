@@ -183,7 +183,8 @@ public final class ClaudeSession: Brain, @unchecked Sendable {
 
     /// We are often launched from inside a Claude Code session; its nested-session variables must go.
     static func childEnvironment(from environment: [String: String]) -> [String: String] {
-        environment.filter { !$0.key.hasPrefix("CLAUDE") }
+        // CLAUDE_CONFIG_DIR is the one exception: it selects the user's account/config location.
+        environment.filter { !$0.key.hasPrefix("CLAUDE") || $0.key == "CLAUDE_CONFIG_DIR" }
     }
 
     static func arguments(for config: BrainConfig) -> [String] {

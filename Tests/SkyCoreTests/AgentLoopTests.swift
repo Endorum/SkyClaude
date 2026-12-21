@@ -19,7 +19,7 @@ private let passwordField = AXElementInfo(id: 2, role: "textfield", title: "Pass
         #expect(rig.actuator.performed.get() == [.click(Point(x: 10, y: 20), button: .left, count: 1), .type("hi")])
         #expect(r.usage.inputTokens == 20)
         #expect(rig.brains.get().count == 1)
-        #expect(rig.brains.get()[0].shutdowns.get() == 1)
+        #expect(await eventually { rig.brains.get()[0].shutdowns.get() == 1 })
         #expect(rig.actuator.releases.get() >= 1)
     }
 
@@ -180,7 +180,7 @@ private let passwordField = AXElementInfo(id: 2, role: "textfield", title: "Pass
         loop.stop()
         let r = await result
         #expect(r.status == .stopped)
-        #expect(rig.brains.get()[0].shutdowns.get() == 1)
+        #expect(await eventually { rig.brains.get()[0].shutdowns.get() == 1 })
     }
 
     @Test func stopBeforeRunReturnsStoppedImmediately() async {
@@ -214,7 +214,7 @@ private let passwordField = AXElementInfo(id: 2, role: "textfield", title: "Pass
         let r = await rig.run(TaskRequest(prompt: "long task"))
         #expect(r.status == .done)
         #expect(rig.brains.get().count == 2)
-        #expect(rig.brains.get()[0].shutdowns.get() == 1)
+        #expect(await eventually { rig.brains.get()[0].shutdowns.get() == 1 })
         let seed = rig.message(1, 0)
         #expect(seed.contains("TASK: long task"))
         #expect(seed.contains("PROGRESS SO FAR"))

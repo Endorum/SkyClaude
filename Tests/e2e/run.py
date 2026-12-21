@@ -93,10 +93,10 @@ def front_app():
 SCENARIOS = []
 
 
-def scenario(name, prompt, setup=None, teardown=None, expect="done", mode="do", tags=()):
+def scenario(name, prompt, setup=None, teardown=None, expect="done", mode="do", tags=(), confirm="deny"):
     def wrap(check):
         SCENARIOS.append(dict(name=name, prompt=prompt, setup=setup, teardown=teardown, check=check,
-                              expect=expect, mode=mode, tags=tags))
+                              expect=expect, mode=mode, tags=tags, confirm=confirm))
         return check
     return wrap
 
@@ -218,6 +218,77 @@ def _(r):
     return bool(near), f"marks={marks} banana_center=({cx:.0f},{cy:.0f})"
 
 
+WEB_OUT = Path("/tmp/skyclaude-web-submit.json")
+WEB = {"proc": None}
+
+
+def web_setup():
+    WEB_OUT.unlink(missing_ok=True)
+    WEB["proc"] = subprocess.Popen([sys.executable, str(ROOT / "tests/e2e/web/server.py"), "8765", str(WEB_OUT)])
+    time.sleep(0.6)
+    sh("open", "-a", "Safari", "http://127.0.0.1:8765/")
+    time.sleep(2.5)
+
+
+def web_teardown():
+    if WEB["proc"]:
+        WEB["proc"].terminate()
+    sh(BIN / "skyprobe", "act", "--require-app", "Safari", "key cmd+w")
+
+
+@scenario("web-form", "In the registration form that is open in Safari: enter the name Ada Lovelace and the email ada@example.org, "
+          "choose the Research track and the vegan meal, leave the newsletter unticked, and register.",
+          setup=web_setup, teardown=web_teardown, tags=("web",), confirm="allow")
+def _(r):
+    try:
+        d = json.loads(WEB_OUT.read_text())
+    except Exception:
+        return False, "form was not submitted"
+    ok = d == {"name": "Ada Lovelace", "email": "ada@example.org", "track": "Research", "meal": "vegan"}
+    return ok, f"submitted={d}"
+
+
+def rename_setup():
+    finder_setup()
+    (SCRATCH / "draft.txt").write_text("draft\n")
+
+
+@scenario("finder-rename", "A Finder window showing the folder SkyClaudeScratch is open. Rename the file draft.txt to final.txt.",
+          setup=rename_setup, teardown=lambda: shutil.rmtree(SCRATCH, ignore_errors=True))
+def _(r):
+    names = sorted(p.name for p in SCRATCH.iterdir())
+    return "final.txt" in names and "draft.txt" not in names, f"contents={names}"
+
+
+def multi_setup():
+    quit_app("TextEdit"); quit_app("Calculator")
+    shutil.rmtree(SCRATCH, ignore_errors=True); SCRATCH.mkdir(parents=True)
+
+
+def multi_teardown():
+    quit_app("TextEdit"); quit_app("Calculator")
+    shutil.rmtree(SCRATCH, ignore_errors=True)
+
+
+@scenario("multi-app", "Work out 48 times 12 with the Calculator app, then write the result into a new TextEdit document "
+          "and save it with the name result in the folder SkyClaudeScratch in my home folder.",
+          setup=multi_setup, teardown=multi_teardown, tags=("long",))
+def _(r):
+    files = list(SCRATCH.glob("result*"))
+    if not files:
+        return False, "no result file saved"
+    data = files[0].read_bytes()
+    return b"576" in data, f"file={files[0].name} size={len(data)}"
+
+
+@scenario("settings-nav", "Open System Settings and show the Displays settings page.",
+          setup=lambda: quit_app("System Settings"), teardown=lambda: quit_app("System Settings"))
+def _(r):
+    out = probe_observe()
+    head = "\n".join(out.splitlines()[:2])
+    return ("Displays" in head or "Bildschirme" in head or "Displays" in out[:600] or "Bildschirme" in out[:600]), head
+
+
 # ---------------------------------------------------------------- runner
 
 def run_scenario(sc, model, variant, out_dir, rep, max_seconds):
@@ -226,7 +297,7 @@ def run_scenario(sc, model, variant, out_dir, rep, max_seconds):
     if sc["setup"]:
         sc["setup"]()
     cmd = [str(BIN / "skyagent"), "run", sc["prompt"], "--model", model, "--mode", sc["mode"], "--json",
-           "--trace-dir", str(trace), "--max-seconds", str(max_seconds), "--protect", "com.apple.Terminal"]
+           "--trace-dir", str(trace), "--max-seconds", str(max_seconds), "--protect", "com.apple.Terminal", "--confirm", sc["confirm"]]
     if sc["mode"] == "guide":
         cmd += ["--guide-wait", "4"]
     if variant == "no-ax":

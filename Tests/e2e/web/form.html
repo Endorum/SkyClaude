@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>SkyClaude Test Form</title>
+<style>body{font:16px -apple-system,sans-serif;max-width:560px;margin:40px auto}label{display:block;margin:14px 0 4px}
+input[type=text],input[type=email],select,textarea{width:100%;padding:8px;font-size:16px;box-sizing:border-box}
+button{margin-top:20px;padding:10px 22px;font-size:16px}</style></head>
+<body><h1>Workshop registration</h1>
+<form method="post" action="/submit">
+<label for="name">Full name</label><input id="name" name="name" type="text">
+<label for="email">Email</label><input id="email" name="email" type="email">
+<label for="track">Track</label><select id="track" name="track"><option>Design</option><option>Engineering</option><option>Research</option></select>
+<label>Meal</label>
+<label style="display:inline"><input type="radio" name="meal" value="vegetarian"> Vegetarian</label>
+<label style="display:inline"><input type="radio" name="meal" value="vegan"> Vegan</label>
+<label style="display:inline"><input type="radio" name="meal" value="meat"> Meat</label>
+<label><input type="checkbox" name="newsletter" value="yes"> Send me the newsletter</label>
+<button type="submit">Register</button>
+</form></body></html>

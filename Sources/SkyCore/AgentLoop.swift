@@ -246,7 +246,10 @@ public final class AgentLoop: @unchecked Sendable {
             }
             return
         case .success(let c):
-            command = c
+            switch resolveByTitle(c, expected: line.expectedTitle, obs: obs) {
+            case .success(let resolved): command = resolved
+            case .failure(let e): record(raw, "error: \(e.message)", &turn); turn.aborted = true; return
+            }
         }
 
         switch command {
@@ -331,6 +334,29 @@ public final class AgentLoop: @unchecked Sendable {
         } catch {
             record(raw, "error: \(error)", &turn); turn.aborted = true
         }
+    }
+
+    /// `press #18 "1"`: the id must carry that title. If it does not, but exactly one element does, that element is
+    /// used (ids are easy to mix up on keypads and grids; the title is what the model means). Otherwise the command fails.
+    private func resolveByTitle(_ command: Command, expected: String?, obs: Observation) -> Result<Command, ParseError> {
+        guard let expected, !expected.isEmpty else { return .success(command) }
+        let id: Int
+        switch command {
+        case .press(let i), .focus(let i): id = i
+        default: return .success(command)
+        }
+        func norm(_ s: String) -> String { s.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) }
+        let want = norm(expected)
+        if let el = obs.element(id), norm(el.title) == want || (want.count >= 3 && norm(el.title).contains(want)) {
+            return .success(command)
+        }
+        let matches = obs.elements.filter { norm($0.title) == want }
+        if matches.count == 1 {
+            if case .press = command { return .success(.press(matches[0].id)) }
+            return .success(.focus(matches[0].id))
+        }
+        let actual = obs.element(id).map { "is \(Prompts.quote($0.title))" } ?? "does not exist"
+        return .failure(ParseError("element #\(id) \(actual), not \(Prompts.quote(expected)); check the ELEMENTS list"))
     }
 
     private func elementCenter(_ command: Command, _ obs: Observation) -> Point? {

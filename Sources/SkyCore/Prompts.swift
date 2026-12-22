@@ -10,9 +10,9 @@ public enum Prompts {
     scroll X,Y DX,DY     scroll at a point, in lines; positive DY moves down the page, negative up
     type "text"          type text into the focused field (JSON string; \\n = Return, \\t = Tab)
     key COMBO            press a key or shortcut: return, tab, esc, space, delete, up, down, left, right, home, end, pageup, pagedown, f1..f12, or combos such as cmd+a, cmd+shift+t, opt+left
-    press #ID            activate an element from the ELEMENTS list without moving the pointer
+    press #ID "title"    activate an element from the ELEMENTS list without moving the pointer; repeat its title so a mixed-up id is caught
     set #ID "value"      set the value of a text field/slider from the ELEMENTS list directly
-    focus #ID            give keyboard focus to an element
+    focus #ID "title"    give keyboard focus to an element
     open_app "Name"      launch or switch to an app (faster and more reliable than clicking the Dock)
     open_url "https://…" open a URL in the default browser
     wait S               wait S seconds          wait_change S   wait until the screen changes (at most S seconds)

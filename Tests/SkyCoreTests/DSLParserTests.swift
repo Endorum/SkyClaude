@@ -101,7 +101,9 @@ private func message(_ line: String) -> String {
         #expect(try Command.parse(#"set 3 "v""#) == .set(3, "v"))
         #expect(throws: ParseError.self) { try Command.parse("press #abc") }
         #expect(throws: ParseError.self) { try Command.parse("press") }
-        #expect(throws: ParseError.self) { try Command.parse("press #1 2") }
+        var label: String?
+        #expect(try Command.parse("press #1 2", expectedTitle: &label) == .press(1))   // trailing text is the echoed title
+        #expect(label == "2")
     }
 
     @Test func jsonStringEscapes() throws {

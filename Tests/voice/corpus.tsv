@@ -1,0 +1,21 @@
+# id	lang	voice	rate	text
+# voice = name:locale as listed by `say -v '?'` (the suffix macOS adds, e.g. "(Deutsch (Deutschland))", is matched by locale)
+# rate  = words per minute for `say`; 0 = the voice's default
+# Every utterance is also tested as a "-noisy" variant (quieter, room noise 12 dB below the speech).
+# An optional 6th column `noisy-known-miss` marks a noisy variant that the default model is known to miss; it is
+# reported but does not fail the run.
+de-rechner	de	Anna:de_DE	0	Öffne den Rechner und rechne siebzehn mal dreiundzwanzig
+de-ordner	de	Anna:de_DE	0	Erstelle einen neuen Ordner namens Berichte
+de-fenster	de	Anna:de_DE	210	Schließe das aktuelle Fenster
+de-wetter	de	Eddy:de_DE	0	Öffne Safari und suche nach dem Wetter in Köln
+de-mail	de	Anna:de_DE	0	Schreibe eine E-Mail an Thomas mit dem Betreff Besprechung morgen
+de-scroll	de	Anna:de_DE	0	Scrolle nach unten
+de-screenshot	de	Anna:de_DE	200	Mach einen Screenshot und speichere ihn auf dem Schreibtisch
+de-finder	de	Flo:de_DE	0	Öffne den Finder und zeige mir den Ordner Dokumente
+en-weather	en	Samantha:en_US	0	Open Safari and search for the weather in Cologne
+en-scroll	en	Samantha:en_US	0	Scroll down
+en-folder	en	Daniel:en_GB	0	Create a new folder called Reports on the desktop
+en-calc	en	Daniel:en_GB	0	Open the calculator and multiply seventeen by twenty-three
+en-settings	en	Samantha:en_US	210	Close this window and open System Settings
+en-stop	en	Daniel:en_GB	0	Stop	noisy-known-miss
+en-mail	en	Eddy:en_US	0	Write an email to Thomas with the subject meeting tomorrow

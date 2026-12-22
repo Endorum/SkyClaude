@@ -415,6 +415,157 @@ func cmdRelease() async -> Int32 {
     return 0
 }
 
+// MARK: - Voice
+
+func voiceConfig() -> VoiceConfig {
+    var config = VoiceConfig(modelPath: takeOption("--model"), language: takeOption("--lang"))
+    if let beam = takeOption("--beam").flatMap(Int.init) { config.beamSize = beam }
+    if takeFlag("--short-ctx") { config.shortAudioContext = true }
+    if let prompt = takeOption("--prompt") { config.prompt = prompt }
+    if takeFlag("--no-langid") { config.languageModelPath = nil }
+    return config
+}
+
+func cmdTranscribe() async -> Int32 {
+    let asJSON = takeFlag("--json")
+    let warm = takeFlag("--server")
+    let langByFile = takeFlag("--lang-by-file")
+    let repeats = max(1, takeOption("--repeat").flatMap(Int.init) ?? 1)
+    var config = voiceConfig()
+    config.useServer = warm
+    let files = args
+    guard !files.isEmpty else { err("usage: skyprobe transcribe FILE.wav… [--lang de|en|auto] [--json] [--server] [--model M]"); return 2 }
+    // --lang-by-file (test aid): "de-….wav" is transcribed as German, "en-….wav" as English, the rest with --lang.
+    var groups: [(language: String, files: [String])] = [(config.language, files)]
+    if langByFile {
+        func language(_ file: String) -> String {
+            let name = (file as NSString).lastPathComponent
+            return name.hasPrefix("de-") ? "de" : name.hasPrefix("en-") ? "en" : config.language
+        }
+        groups = []
+        for l in ["de", "en", config.language] where !groups.contains(where: { $0.language == l }) {
+            let members = files.filter { language($0) == l }
+            if !members.isEmpty { groups.append((l, members)) }
+        }
+    }
+    var failed = false
+    for group in groups {
+        var groupConfig = config
+        groupConfig.language = group.language
+        let transcriber = WhisperTranscriber(config: groupConfig)
+        defer { transcriber.shutdown() }
+        if warm {
+            let t0 = now()
+            let ok = await transcriber.prewarmAndWait()
+            if !asJSON || !ok { err("warm server: \(ok ? "ready" : "failed (\(transcriber.serverError ?? "not available")); using whisper-cli") after \(ms(now() - t0)) ms") }
+        }
+        for file in group.files {
+            for _ in 0..<repeats {
+                do {
+                    let t = try await transcriber.transcribe(wavURL: URL(fileURLWithPath: file))
+                    if asJSON {
+                        out(jsonString(["file": file, "text": t.text, "language": t.language, "seconds": (t.seconds * 1000).rounded() / 1000,
+                                        "audioSeconds": (t.audioSeconds * 100).rounded() / 100, "backend": t.backend,
+                                        "model": (config.modelPath as NSString).lastPathComponent]))
+                    } else {
+                        out(t.text)
+                        err("[\(t.language.isEmpty ? "-" : t.language)] \(ms(t.seconds)) ms for \(String(format: "%.1f", t.audioSeconds)) s of audio (\(t.backend))")
+                    }
+                } catch {
+                    failed = true
+                    if asJSON { out(jsonString(["file": file, "error": "\(error)"])) } else { err("error: \(error)") }
+                }
+            }
+        }
+        transcriber.shutdown()
+    }
+    return failed ? 1 : 0
+}
+
+func cmdVoiceStatus() -> Int32 {
+    let asJSON = takeFlag("--json")
+    let config = voiceConfig()
+    let transcriber = WhisperTranscriber(config: config)
+    let availability = transcriber.isAvailable()
+    let modelSize = ((try? FileManager.default.attributesOfItem(atPath: config.modelPath))?[.size] as? NSNumber)?.int64Value
+    let mic = VoiceInput.microphoneStatus()
+    if asJSON {
+        out(jsonString(["ok": availability.ok, "reason": availability.reason, "cli": config.cliPath ?? "", "server": config.serverPath ?? "",
+                        "model": config.modelPath, "modelBytes": modelSize ?? 0, "language": config.language, "microphone": mic]))
+    } else {
+        out("whisper-cli:    \(config.cliPath ?? "not found")")
+        out("whisper-server: \(config.serverPath ?? "not found (each utterance starts whisper-cli)")")
+        out("model:          \(config.modelPath) \(modelSize.map { "(\($0 / 1_000_000) MB)" } ?? "— missing")")
+        out("language:       \(config.language)")
+        out("microphone:     \(mic)" + (mic == "not determined" ? " (macOS asks on first use)" : ""))
+        out("voice input:    \(availability.ok ? "ready" : "NOT ready — \(availability.reason)")")
+    }
+    return availability.ok ? 0 : 1
+}
+
+func cmdSay() async -> Int32 {
+    let language = takeOption("--lang").map { $0 == "de" ? "de-DE" : $0 == "en" ? "en-US" : $0 }
+    let outPath = takeOption("--out")
+    let volume = takeOption("--volume").flatMap(Float.init)
+    let text = args.joined(separator: " ")
+    guard !text.isEmpty else { err("usage: skyprobe say \"text\" [--lang de|en] [--volume 0…1] [--out FILE.wav]"); return 2 }
+    let speaker = Speaker()
+    if let volume { speaker.volume = volume }
+    let t0 = now()
+    if let outPath {
+        do { try await speaker.render(text, language: language, to: URL(fileURLWithPath: outPath)) } catch { err("error: \(error)"); return 1 }
+        out("wrote \(outPath) (\(language ?? Speaker.language(for: text)), \(ms(now() - t0)) ms)")
+    } else {
+        await speaker.speakAndWait(text, language: language)
+        out("spoke \(text.count) characters (\(language ?? Speaker.language(for: text)), \(ms(now() - t0)) ms)")
+    }
+    return 0
+}
+
+/// Records from the microphone, then transcribes. This is the one probe command that can trigger the microphone prompt.
+func cmdListen() async -> Int32 {
+    let seconds = takeOption("--seconds").flatMap(Double.init)
+    let asJSON = takeFlag("--json")
+    let keep = takeOption("--keep")
+    let voice = VoiceInput(config: voiceConfig())
+    voice.recordingCopyURL = keep.map { URL(fileURLWithPath: $0) }
+    defer { voice.shutdown() }
+    let done = AsyncStream<Void>.makeStream()
+    voice.onState = { state in if !asJSON { err("state: \(state)") } }
+    voice.onAutoStop = { done.continuation.yield() }
+    voice.startListening()
+    if case .error(let message) = voice.state { err("error: \(message)"); return 1 }
+    if !asJSON { err(seconds.map { "listening for \($0) s…" } ?? "listening — speak; stops after 1.2 s of silence (max 60 s)…") }
+    let meter = Task {
+        while !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            if !asJSON, voice.state == .listening {
+                err("level " + String(repeating: "#", count: Int(voice.level * 30)))
+            }
+        }
+    }
+    if let seconds {
+        voice.recorder.autoStopOnSilence = false
+        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+    } else {
+        for await _ in done.stream { break }
+    }
+    meter.cancel()
+    do {
+        let t = try await voice.finish()
+        if asJSON {
+            out(jsonString(["text": t.text, "language": t.language, "seconds": t.seconds, "audioSeconds": t.audioSeconds, "backend": t.backend]))
+        } else {
+            out(t.text.isEmpty ? "(nothing heard)" : t.text)
+            err("[\(t.language.isEmpty ? "-" : t.language)] \(ms(t.seconds)) ms for \(String(format: "%.1f", t.audioSeconds)) s of audio (\(t.backend))")
+        }
+        return 0
+    } catch {
+        err("error: \(error)")
+        return 1
+    }
+}
+
 // MARK: - Main
 
 let usage = """
@@ -432,6 +583,12 @@ usage: skyprobe <command>
   axdump [--depth N]                     raw accessibility tree of the frontmost app
   layout [CHAR…]                         active keyboard layout and key strokes for characters
   release                                lift any held mouse button / modifier
+  transcribe FILE.wav… [--lang de|en|auto] [--json] [--server] [--model NAME|PATH] [--beam N] [--short-ctx] [--no-langid] [--prompt P] [--repeat N]
+                                         speech to text with whisper.cpp (--server: keep the model warm across files)
+  voice-status [--json]                  whisper binary, model and microphone permission (never prompts)
+  say "text" [--lang de|en] [--volume V] [--out FILE.wav]   speak with the system voice (or render to a file)
+  listen [--seconds N] [--lang L] [--json] [--keep FILE.wav]
+                                         record from the microphone, then transcribe (asks for microphone access)
 """
 
 guard let command = args.first else { print(usage); exit(2) }
@@ -454,6 +611,10 @@ Task.detached {
     case "layout": code = cmdLayout()
     case "axdump": code = cmdAXDump()
     case "release": code = await cmdRelease()
+    case "transcribe": code = await cmdTranscribe()
+    case "voice-status": code = cmdVoiceStatus()
+    case "say": code = await cmdSay()
+    case "listen": code = await cmdListen()
     default: print(usage); code = 2
     }
     exit(code)

@@ -5,3 +5,4 @@ build/
 .swiftpm/
 tests/e2e/out/
 .worktrees/
+Tests/voice/out/

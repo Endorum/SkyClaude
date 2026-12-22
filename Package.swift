@@ -22,6 +22,7 @@ let package = Package(
         .executableTarget(name: "skyprobe", dependencies: ["SkyCore", "SkyMac"]),
         .executableTarget(name: "skyagent", dependencies: ["SkyCore", "SkyMac"]),
         .testTarget(name: "SkyCoreTests", dependencies: ["SkyCore"], resources: [.copy("Fixtures")]),
+        .testTarget(name: "SkyMacTests", dependencies: ["SkyMac"]),
     ],
     swiftLanguageModes: [.v5]
 )

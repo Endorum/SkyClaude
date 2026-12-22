@@ -599,7 +599,11 @@ def invalid_targets_are_rejected():
     for line, needle in [("click 5000,10", "outside the screen"), ("move 1470,956", "outside the screen"),
                          ("drag 100,100 100,2000", "outside the screen"), ("scroll 1470,956 0,1", "outside the screen"),
                          ("press #999", "no element #999"), ("open_app \"NoSuchApp-xyz\"", "not found"),
-                         ("open_url \"not a url\"", "invalid URL")]:
+                         ("open_url \"not a url\"", "invalid URL"),
+                         ("open_url \"tel:+4930123456\"", "only opens web links"),
+                         ("open_app \"../System/Applications/Calculator\"", "not a path"),
+                         ("open_app \"/System/Applications/Calculator.app\"", "not a path"),
+                         ("open_app \"~/Applications/X\"", "not a path")]:
         rc, res = probe_json("act", "--json", "--require-app", BENCH, line)
         assert rc != 0 and needle in res[0]["outcome"], f"{line}: {res}"
     time.sleep(0.2)
@@ -745,13 +749,11 @@ def open_app_and_url():
         act(f'open_app "{BENCH}"', require=None)
         wait_state(lambda s: s["active"], what="bench frontmost again")
         assert observe()["app"] == BENCH
-        act('open_url "file:///System/Applications/Calculator.app"')
-        deadline = time.time() + 5
-        while observe()["bundleID"] != "com.apple.calculator":
-            assert time.time() < deadline, "open_url did not bring Calculator to the front"
-            time.sleep(0.1)
-        act(f'open_app "{BENCH}"', require=None)
-        wait_state(lambda s: s["active"], what="bench frontmost again")
+        # Only web links are opened: a file URL (which would launch the app or run a script) is refused.
+        rc, res = probe_json("act", "--json", "--require-app", BENCH, 'open_url "file:///System/Applications/Calculator.app"')
+        assert rc != 0 and "only opens web links" in res[0]["outcome"], res
+        time.sleep(0.5)
+        assert observe()["app"] == BENCH, "a file: URL was opened"
         act('open_app "com.apple.calculator"')
         assert observe()["bundleID"] == "com.apple.calculator"
     finally:

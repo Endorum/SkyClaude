@@ -164,7 +164,7 @@ private let passwordField = AXElementInfo(id: 2, role: "textfield", title: "Pass
         #expect(rig.outcomes[1] == "click 2,2 -> skipped: the user took control")
         #expect(rig.events.get().contains { if case .userInterrupted = $0 { return true }; return false })
         #expect(rig.ui.phases.get().contains(.paused))
-        #expect(rig.message(0, 1).contains("The user took control"))
+        #expect(rig.message(0, 1).contains("you have control back"))
         #expect(r.status == .done)
         #expect(rig.activity!.synthetic.get() == 1)
     }

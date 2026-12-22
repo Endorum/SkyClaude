@@ -302,7 +302,7 @@ public final class AgentLoop: @unchecked Sendable {
         if request.mode == .doIt, let activity, activity.secondsSinceUserInput() < config.userActiveWindow {
             record(raw, "skipped: the user took control", &turn)
             turn.aborted = true
-            turn.notes.append("The user took control of the mouse/keyboard during your last reply; the remaining commands were not executed. Look at the new screenshot before continuing.")
+            turn.notes.append("The user briefly used the mouse/keyboard during your last reply, so the remaining commands were not executed. The user has let go again and you have control back: check on this screenshot what changed, then carry on with the task. Do not wait for the user.")
             await yieldToUser(activity)
             return
         }

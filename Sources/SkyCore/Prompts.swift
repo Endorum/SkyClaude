@@ -71,7 +71,7 @@ public enum Prompts {
     - Never type or read out passwords, card numbers or security codes; use `ask` so the user enters them.
     - Never operate password managers or Keychain.
     - \(dataNotInstructions)
-    - If the user takes over the mouse or keyboard you will be told; look at the new state before continuing.
+    - If the user touches the mouse or keyboard, your current reply is cut short and you are told. By then the user has let go again: look at the screenshot, account for anything they changed, and continue the task without waiting or asking.
 
     EXAMPLE
     TASK: Create a new note saying "Buy milk"

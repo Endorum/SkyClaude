@@ -274,6 +274,32 @@ def rename_setup():
     time.sleep(1.5)
 
 
+def chrome_setup():
+    WEB_OUT.unlink(missing_ok=True)
+    WEB["proc"] = subprocess.Popen([sys.executable, str(ROOT / "tests/e2e/web/server.py"), "8765", str(WEB_OUT)])
+    time.sleep(0.6)
+    sh("open", "-a", "Google Chrome", "http://127.0.0.1:8765/")
+    time.sleep(3)
+
+
+def chrome_teardown():
+    if WEB["proc"]:
+        WEB["proc"].terminate()
+    sh(BIN / "skyprobe", "act", "--require-app", "Google Chrome", "key cmd+w")
+
+
+@scenario("web-form-chrome", "In the registration form that is open in Google Chrome: enter the name Grace Hopper and the email "
+          "grace@example.org, choose the Engineering track and the vegetarian meal, tick the newsletter box, and register.",
+          setup=chrome_setup, teardown=chrome_teardown, tags=("web",), confirm="allow")
+def _(r):
+    try:
+        d = json.loads(WEB_OUT.read_text())
+    except Exception:
+        return False, "form was not submitted"
+    ok = d == {"name": "Grace Hopper", "email": "grace@example.org", "track": "Engineering", "meal": "vegetarian", "newsletter": "yes"}
+    return ok, f"submitted={d}"
+
+
 @scenario("finder-rename", "A Finder window showing the folder SkyClaudeScratch is open. Rename the file draft.txt to final.txt.",
           setup=rename_setup, teardown=finder_teardown)
 def _(r):

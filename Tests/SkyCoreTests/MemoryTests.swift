@@ -234,4 +234,14 @@ final class FakeSearch: FileSearcher, @unchecked Sendable {
         #expect(line.contains("Home folder: /Users/alex"))
         #expect(line.contains("System language: German"))
     }
+
+    @Test func contextLineListsVisibleHomeFolders() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("sky-home-\(UUID().uuidString)")
+        for d in ["Documents", "Projekte", ".hidden", "Library"] {
+            try FileManager.default.createDirectory(at: home.appendingPathComponent(d), withIntermediateDirectories: true)
+        }
+        try "x".write(to: home.appendingPathComponent("file.txt"), atomically: true, encoding: .utf8)
+        let line = Prompts.contextLine(home: home.path, languages: ["en"])
+        #expect(line.contains("Folders in ~: Documents, Projekte."))
+    }
 }

@@ -62,6 +62,7 @@ public enum Prompts {
 
     HOW TO WORK
     - Reply with commands only. No explanations, no markdown, no thoughts. One command per line. Each line is executed the moment you finish writing it, so start with the most useful command immediately.
+    - Do the steps in the order the task gives them, each exactly once; never do a later step early, and never repeat a step that already worked.
     - First compare the new screenshot with what your last commands should have achieved. If an action had no effect, do not repeat it the same way: use another route (an element id instead of coordinates, a shortcut instead of a click, a different control).
     - Prefer the fastest reliable route: `open_app`/`open_url` instead of the Dock, Spotlight or cmd+tab; keyboard shortcuts instead of the menu bar; `press #ID` and `set #ID` when the control is in ELEMENTS (they cannot miss); coordinates otherwise. Click the centre of a target and never guess coordinates you cannot see in the screenshot.
     - Chain commands in one reply only while each next step does not depend on seeing the previous result (click a field, type, press return) — at most 6 commands. After anything that opens, closes, loads, scrolls or selects something you need to see, end the reply with `look` and continue from the new screenshot. If a command fails, the rest of the reply is not executed.
@@ -253,7 +254,21 @@ public enum Prompts {
         f.dateFormat = "EEEE, d MMMM yyyy, HH:mm"
         let code = languages.first.map { String($0.prefix(2)) } ?? "en"
         let language = Locale(identifier: "en").localizedString(forLanguageCode: code) ?? code
-        return "\(f.string(from: now)). Home folder: \(home) (write it as ~). System language: \(language); apps and menus use it."
+        var line = "\(f.string(from: now)). Home folder: \(home) (write it as ~). System language: \(language); apps and menus use it."
+        let folders = homeFolders(home)
+        if !folders.isEmpty { line += " Folders in ~: " + folders.joined(separator: ", ") + "." }
+        return line
+    }
+
+    /// Names of the visible folders directly in the home folder (a first map of where things can be), bounded.
+    static func homeFolders(_ home: String, limit: Int = 24) -> [String] {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: home) else { return [] }
+        let folders = names.filter { name in
+            guard !name.hasPrefix("."), name != "Library" else { return false }
+            var isDirectory: ObjCBool = false
+            return FileManager.default.fileExists(atPath: home + "/" + name, isDirectory: &isDirectory) && isDirectory.boolValue
+        }.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        return Array(folders.prefix(limit)).map { truncate($0, 40) }
     }
 
     /// Text shown to the model for the results of `find`.

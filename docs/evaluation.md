@@ -8,7 +8,7 @@ Every number here comes from a run on the real desktop; nothing is estimated.
 
 | Layer | What | Where | Result |
 |---|---|---|---|
-| Unit | DSL parser, safety policy, prompts, agent loop with fakes, Claude stream parser (recorded fixtures), task store, IPC, CLI parsing, settings | `./scripts/test.sh` | 270 tests pass (224 SkyCore, 46 SkyMac) |
+| Unit | DSL parser, safety policy, prompts, agent loop with fakes, Claude stream parser (recorded fixtures), task store, IPC, CLI parsing, settings | `./scripts/test.sh` | 294 tests pass (246 SkyCore, 48 SkyMac) |
 | Integration, no model | every actuator primitive and the perceiver against SkyTestBench (clicks, drag, scroll, unicode typing, layout-aware shortcuts, AX press/set, secure field, capture size, change detection, synthetic vs physical input) | `bash tests/integration/run.sh` | 31/31 checks pass |
 | End-to-end, with model | 19 tasks in plain language against SkyTestBench, TextEdit, Calculator, Finder, System Settings and a web form in Safari; outcome checked objectively (bench state file, file system, clipboard, HTTP POST body) — never the agent's own claim | `python3 tests/e2e/run.py -n 3` | 57/57 pass (final run) |
 | UI path | launcher via hotkey, pill states, confirm (strict and countdown), ask, stop (button, hotkey, Esc Esc), busy error, guide overlay position | driven with synthetic input and screenshots | verified, see `docs/screenshots/` |
@@ -67,6 +67,21 @@ Each row is something measured tonight, and what was done about it.
 | After the user took over, the model waited politely forever | interrupt test hung for 3 min | the model is told the user has let go and it has control back; verified |
 | Guide mode missed small visual effects of a user click | 49 s until it noticed | advance on user input followed by a pause, not on pixels |
 | `HTTPServer` in the test harness triggered a macOS "local network" prompt for Python | appeared during web-form runs | answered "Nicht erlauben" (reversible in System Settings › Privacy › Local Network); harness no longer triggers it |
+
+## Memory and file search (added 2026-12-22)
+
+| Check | Result |
+|---|---|
+| `find-open`: "Öffne den Bauplan für das Projekt Zeppelin" with no path given — found with `find`, opened | 3/3, 5.0 s |
+| `memory-recall`: session 1 is told once where a document is (file name and content give no hint); session 2, a new process, is asked for it by description only | 3/3, 2.7 s, opened directly from memory, no search, no question |
+| `memory-control`: the same follow-up with the memory wiped | 3/3 end by asking the user — so the recall above really comes from memory |
+| Same flow through the real app and CLI (`remember` → `[m1]`, second task opens the file in 2 turns) | verified, test entry removed afterwards |
+| Full suite with memory enabled (each run its own empty memory), 22 scenarios × 3 | 65/66; the one failure was the model clicking a button out of order, addressed with an ordering rule (bench-form re-run 8/8) |
+
+First attempt at `memory-recall` failed 2/2: the model opened the file but did not write a note. Fixed in the
+prompt (a rule that anything the task itself explains must be remembered, plus an example). The first search
+results were polluted by full-text hits in build trees and logs; content matches are now limited to
+document types and name matches rank first.
 
 ## Code review
 

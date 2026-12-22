@@ -8,6 +8,7 @@ extension AppController {
         switch request.op {
         case .ping:
             response.version = Self.version
+            response.build = buildStamp
             response.pid = getpid()
             response.phase = phase
             response.diagnostics = diagnostics()
@@ -21,7 +22,14 @@ extension AppController {
             case .success(let running):
                 response.taskId = running.id
                 if request.wait != false, let handle = running.task {
-                    response.result = await handle.value
+                    // The caller is waiting for this task. If it goes away (killed, timed out, terminal closed) the
+                    // server cancels this request, and nobody is left to watch the agent: stop it.
+                    let id = running.id
+                    response.result = await withTaskCancellationHandler {
+                        await handle.value
+                    } onCancel: {
+                        Task { @MainActor [weak self] in self?.stopTask(reason: "client disconnected", onlyID: id) }
+                    }
                 }
             }
 
@@ -43,13 +51,21 @@ extension AppController {
             response.tracePath = taskDirectory(id: record.id)?.appendingPathComponent("trace.jsonl").path
 
         case .observe:
+            // An observation replaces the element-id table. The running agent's `press #7` must keep meaning the
+            // element that was checked, so nobody else may observe while it works.
+            guard !isBusy else { return .failure("busy: a task is running; observe is refused until it ends (see `skyclaude status`)") }
+            guard !directActionRunning else { return .failure("busy: direct actions are still being executed") }
             do {
                 let wantsImage = request.imagePath != nil
                 let observation = try await platform.perceiver.observe(includeImage: wantsImage)
                 actObservation = observation
                 var written: String?
                 if let path = request.imagePath {
-                    guard let jpeg = observation.frame?.jpeg else { return .failure("no screenshot available (\(platform.name) platform)") }
+                    guard let jpeg = observation.frame?.jpeg else {
+                        return .failure(RedactingPerceiver.isRedacted(observation)
+                                        ? "no screenshot: a credential manager is in front and is never captured"
+                                        : "no screenshot available (\(platform.name) platform)")
+                    }
                     do {
                         let url = URL(fileURLWithPath: path)
                         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -69,15 +85,21 @@ extension AppController {
             guard !isBusy else { return .failure("busy: a task is running; direct actions are refused until it ends") }
             guard !directActionRunning else { return .failure("busy: other direct actions are still being executed") }
             directActionRunning = true
-            response.outcomes = await runDirect(lines: lines, protected: request.protectedBundleIDs ?? [])
+            setStopHotkeyForDirectActions(active: true)
+            let protected = request.protectedBundleIDs ?? []
+            let batch = Task { await self.runDirect(lines: lines, protected: protected) }
+            directTask = batch
+            // Esc Esc, the stop hotkey and `skyclaude stop` cancel `batch`; so does the caller going away.
+            response.outcomes = await withTaskCancellationHandler { await batch.value } onCancel: { batch.cancel() }
+            directTask = nil
+            setStopHotkeyForDirectActions(active: false)
             directActionRunning = false
 
         case .prompt:
             showLauncher()
 
         case .quit:
-            Log.info("quit requested over IPC")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { NSApp.terminate(nil) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in self?.requestQuit(reason: "IPC") }
         }
         return response
     }
@@ -90,6 +112,17 @@ extension AppController {
         var confirmed = false
         var failed = false
         var observation: Observation?
+        let started = ProcessInfo.processInfo.systemUptime
+        /// Why the rest of the batch is not executed (stop request or the human taking over), nil while running.
+        func interruption() -> String? {
+            if Task.isCancelled { return "stopped" }
+            if let activity = platform.activity,
+               activity.secondsSinceUserInput() < ProcessInfo.processInfo.systemUptime - started {
+                return "the user took control"
+            }
+            return nil
+        }
+        var skipReason = "not executed"
 
         /// Element ids refer to the caller's latest `observe`, as long as the same app is still in front.
         func currentObservation() async throws -> Observation {
@@ -102,7 +135,8 @@ extension AppController {
         }
 
         for line in lines {
-            if failed { outcomes.append(IPCActOutcome(line: line, outcome: "skipped: not executed")); continue }
+            if !failed, let why = interruption() { failed = true; skipReason = why }
+            if failed { outcomes.append(IPCActOutcome(line: line, outcome: "skipped: \(skipReason)")); continue }
             let command: Command
             do { command = try Command.parse(line) } catch {
                 outcomes.append(IPCActOutcome(line: line, outcome: "error: \(error)")); failed = true; continue
@@ -112,7 +146,11 @@ extension AppController {
             case .circle, .highlight, .arrow, .label, .clear:
                 overlay.draw(command)
             case .wait(let seconds):
-                try? await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
+                let end = ProcessInfo.processInfo.systemUptime + max(0, min(seconds, 600))
+                while ProcessInfo.processInfo.systemUptime < end, interruption() == nil {
+                    try? await Task.sleep(nanoseconds: UInt64(min(0.1, max(0.005, end - ProcessInfo.processInfo.systemUptime)) * 1_000_000_000))
+                }
+                if let why = interruption() { outcome = "error: wait interrupted — \(why)"; failed = true; skipReason = why }
             case .waitChange(let seconds):
                 outcome = await perceiver.waitForChange(timeout: seconds) ? "ok: the screen changed" : "ok: no change within \(seconds) s"
             case .say(let text):
@@ -125,8 +163,14 @@ extension AppController {
             default:
                 do {
                     let obs = try await currentObservation()
+                    // Same rule set as the agent loop: live front app plus a live hit-test of every target point.
+                    // (`Command.points` is internal to SkyCore: the first point plus a drag's end point.)
+                    var points = command.targetPoint.map { [$0] } ?? []
+                    if case .drag(_, let end) = command { points.append(end) }
+                    let hits = points.map { platform.hitTest($0) }
                     let verdict = safety.check(command, observation: obs, live: platform.liveState(), mode: .doIt,
-                                               protectedBundleIDs: protected + [SkyClaudeInfo.bundleID], confirmedThisTurn: confirmed)
+                                               protectedBundleIDs: protected + [SkyClaudeInfo.bundleID], confirmedThisTurn: confirmed,
+                                               hits: hits)
                     var allowed = true
                     switch verdict {
                     case .allow: break
@@ -151,6 +195,7 @@ extension AppController {
                     }
                 } catch {
                     outcome = "error: \(error)"; failed = true
+                    if let why = interruption() { skipReason = why }
                 }
             }
             outcomes.append(IPCActOutcome(line: line, outcome: outcome))

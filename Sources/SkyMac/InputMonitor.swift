@@ -19,6 +19,8 @@ public final class PhysicalInputMonitor: UserActivitySource, @unchecked Sendable
     private var lastPhysical = 0.0          // systemUptime; 0 = never
     private var lastSynthetic = 0.0
     private var lastEscape = 0.0
+    private var lastPhysicalPointer = 0.0
+    private var lastSyntheticPointer = 0.0
     private var physicalCount = 0
     private var syntheticCount = 0
     private var tap: CFMachPort?
@@ -35,6 +37,13 @@ public final class PhysicalInputMonitor: UserActivitySource, @unchecked Sendable
     public func secondsSinceUserInput() -> Double {
         lock.lock(); defer { lock.unlock() }
         return lastPhysical == 0 ? 1e9 : ProcessInfo.processInfo.systemUptime - lastPhysical
+    }
+
+    /// True when the pointer was last moved or clicked by synthetic input, i.e. it is where the agent put it and
+    /// not where the human pointed. Our own panels use it to stay click-through for the agent.
+    public var pointerPlacedSynthetically: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return lastSyntheticPointer > lastPhysicalPointer
     }
 
     public func noteSyntheticInput() {
@@ -110,11 +119,14 @@ public final class PhysicalInputMonitor: UserActivitySource, @unchecked Sendable
         lock.lock()
         let synthetic = tagged || (fromProcess && now - lastSynthetic < 0.05)
         var doubleEscape = false
+        let pointer = kind != .keyDown && kind != .scroll
         if synthetic {
             syntheticCount += 1
+            if pointer { lastSyntheticPointer = now }
         } else {
             physicalCount += 1
             lastPhysical = now
+            if pointer { lastPhysicalPointer = now }
             if kind == .keyDown, event.getIntegerValueField(.keyboardEventKeycode) == 53,
                event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
                 if now - lastEscape <= 1.0 { doubleEscape = true; lastEscape = 0 } else { lastEscape = now }

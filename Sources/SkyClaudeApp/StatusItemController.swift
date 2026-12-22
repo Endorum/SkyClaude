@@ -195,7 +195,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     @objc private func askAction() { app.showLauncher() }
     @objc private func stopAction() { app.stopTask(reason: "menu") }
     @objc private func logsAction() { app.openLogsFolder() }
-    @objc private func quitAction() { NSApp.terminate(nil) }
+    @objc private func quitAction() { app.requestQuit(reason: "menu") }
     @objc private func toggleGlow() { app.updateSettings { $0.showEdgeGlow.toggle() } }
 
     @objc private func toggleVoice() { app.updateSettings { $0.voiceEnabled.toggle() } }

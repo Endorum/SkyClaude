@@ -65,11 +65,29 @@ enum AppLauncher {
         return pid
     }
 
+    static func warn(_ message: String) { FileHandle.standardError.write(Data((message + "\n").utf8)) }
+
     /// Makes sure the app answers on `socket`; starts it when needed and waits up to `timeout` seconds.
     @discardableResult
     static func ensureRunning(socket: String, customSocket: Bool, timeout: Double = 8,
                               environment: [String: String] = ProcessInfo.processInfo.environment) throws -> IPCResponse {
-        if let pong = IPCClient.ping(path: socket, timeout: 1) { return pong }
+        if let pong = IPCClient.ping(path: socket, timeout: 1) {
+            // Version handshake: after a rebuild the old process would keep serving, with an older protocol.
+            guard let binary = try? locateAppBinary(environment: environment),
+                  let expected = BuildInfo.stamp(forAppBinary: binary), pong.build != expected else { return pong }
+            let running = pong.build ?? "an older build without a build stamp"
+            guard pong.phase == nil || pong.phase == .idle else {
+                throw LaunchError(message: "the running SkyClaude (\(running)) is not the build this CLI belongs to (\(expected)) and it is "
+                                  + "working on a task. Wait or `skyclaude stop`, then `skyclaude app restart`.")
+            }
+            warn("skyclaude: the running app is \(running), this CLI belongs to \(expected) — restarting the app")
+            _ = try? IPCClient.call(path: socket, IPCRequest(op: .quit), timeout: 5)
+            let gone = Date().addingTimeInterval(6)
+            while Date() < gone, IPCClient.ping(path: socket, timeout: 0.5) != nil { usleep(100_000) }
+            guard IPCClient.ping(path: socket, timeout: 0.5) == nil else {
+                throw LaunchError(message: "the running SkyClaude (\(running)) did not quit; end it and try again")
+            }
+        }
         let binary = try locateAppBinary(environment: environment)
         var args: [String] = []
         if customSocket { args += ["--socket", socket] }

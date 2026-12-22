@@ -34,6 +34,9 @@ struct Output {
 
     // MARK: Formatting
 
+    /// A coordinate as a whole number; never traps on NaN or infinity.
+    static func whole(_ v: Double) -> String { v.isFinite && abs(v) < 1e15 ? String(Int(v)) : "?" }
+
     static func seconds(_ s: Double) -> String {
         s < 60 ? String(format: "%.1f s", s) : String(format: "%d:%02d min", Int(s) / 60, Int(s) % 60)
     }
@@ -90,7 +93,7 @@ struct Output {
     static func elementLine(_ e: AXElementInfo) -> String {
         var s = "#\(e.id) \(e.role) \"\(e.title)\""
         if e.secure { s += " value=(hidden)" } else if let v = e.value, !v.isEmpty { s += " value=\"\(v)\"" }
-        s += " @\(Int(e.frame.x)),\(Int(e.frame.y)),\(Int(e.frame.width)),\(Int(e.frame.height))"
+        s += " @\(whole(e.frame.x)),\(whole(e.frame.y)),\(whole(e.frame.width)),\(whole(e.frame.height))"
         if e.focused { s += " focused" }
         if !e.enabled { s += " disabled" }
         if e.secure { s += " password" }

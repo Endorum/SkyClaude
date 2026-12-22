@@ -26,7 +26,10 @@ final class MacPlatform: PlatformServices, @unchecked Sendable {
     private let mac: MacActuator
     private let hotkeys = HotkeyRegistry()
 
-    var perceiver: Perceiver { screen }
+    /// The model, the trace and `skyclaude observe` never get to see a credential app: SkyMac stays policy-free,
+    /// the forbidden list is applied here.
+    private let guarded: RedactingPerceiver
+    var perceiver: Perceiver { guarded }
     var actuator: Actuator { mac }
     var activity: UserActivitySource? { monitor }
     var speed: Double {
@@ -41,6 +44,7 @@ final class MacPlatform: PlatformServices, @unchecked Sendable {
 
     init() {
         mac = MacActuator(perceiver: screen, activity: monitor)
+        guarded = RedactingPerceiver(screen, hiddenBundleIDs: SafetyPolicy.defaultForbidden, liveBundleID: { FrontApp.bundleID })
     }
 
     func start() async throws {
@@ -69,6 +73,14 @@ final class MacPlatform: PlatformServices, @unchecked Sendable {
     func unregisterHotkey(_ combo: String) {
         hotkeys.unregister(combo)
     }
+
+    func hitTest(_ point: Point) -> HitInfo? {
+        screen.elementInfo(at: point).map { HitInfo(bundleID: $0.bundleID, role: $0.role, title: $0.title) }
+    }
+
+    var pointerPlacedByAgent: Bool { monitor.pointerPlacedSynthetically }
+
+    func releaseHeldInput() { mac.releaseHeldInput() }
 
     func permissions() -> PermissionState {
         PermissionState(accessibility: AXIsProcessTrusted(), screenRecording: CGPreflightScreenCaptureAccess(),

@@ -52,6 +52,10 @@ public final class ScreenPerceiver: NSObject, Perceiver, SCStreamOutput, SCStrea
     private var frames = 0
     private var _timings = ObserveTimings()
     private var _lastChange: ChangeInfo?
+    private var _frameLatency = 0.0
+
+    /// Seconds between capture and arrival of the most recent frame (diagnostics).
+    public var lastFrameLatency: Double { lock.lock(); defer { lock.unlock() }; return _frameLatency }
 
     /// Where the most recent detected change was strongest (fractions of the screen) and how strong (0…255).
     public struct ChangeInfo: Sendable { public var x: Double, y: Double; public var magnitude: Int }
@@ -166,9 +170,10 @@ public final class ScreenPerceiver: NSObject, Perceiver, SCStreamOutput, SCStrea
     private func captureOneShot() async throws {
         lock.lock(); var f = filter; lock.unlock()
         if f == nil { f = try await makeFilter().0; lock.lock(); filter = f; lock.unlock() }
+        let requested = Date()          // the picture is taken after this moment
         let image = try await SCScreenshotManager.captureImage(contentFilter: f!, configuration: makeConfiguration())
         let fp = Fingerprint.compute(image)
-        ingest(fingerprint: fp, buffer: nil, image: image)
+        ingest(fingerprint: fp, buffer: nil, image: image, captured: requested)
     }
 
     // MARK: stream callbacks
@@ -180,7 +185,12 @@ public final class ScreenPerceiver: NSObject, Perceiver, SCStreamOutput, SCStrea
               let buffer = sampleBuffer.imageBuffer else { return }
         let fp = Fingerprint.compute(buffer)
         lock.lock(); streamDelivers = true; frames += 1; lock.unlock()
-        ingest(fingerprint: fp, buffer: buffer, image: nil)
+        // Fence on when the frame was composed, not when it reached us: a frame composed before an action can
+        // arrive after it.
+        let pts = sampleBuffer.presentationTimeStamp
+        let captured = FrameClock.wallTime(presentation: pts.isValid ? pts.seconds : nil,
+                                           hostNow: CMClockGetTime(CMClockGetHostTimeClock()).seconds, now: Date())
+        ingest(fingerprint: fp, buffer: buffer, image: nil, captured: captured)
     }
 
     public func stream(_ stream: SCStream, didStopWithError error: Error) {
@@ -189,9 +199,10 @@ public final class ScreenPerceiver: NSObject, Perceiver, SCStreamOutput, SCStrea
         lock.unlock()
     }
 
-    private func ingest(fingerprint fp: [UInt8], buffer: CVPixelBuffer?, image: CGImage?) {
+    private func ingest(fingerprint fp: [UInt8], buffer: CVPixelBuffer?, image: CGImage?, captured: Date) {
         lock.lock(); defer { lock.unlock() }
-        latestBuffer = buffer; latestImage = image; latestTime = Date()
+        latestBuffer = buffer; latestImage = image; latestTime = captured
+        _frameLatency = Date().timeIntervalSince(captured)
         if let ref = reference {
             let (diff, cell) = Fingerprint.maxDifference(ref, fp)
             if diff >= changeThreshold {
@@ -310,6 +321,70 @@ public final class ScreenPerceiver: NSObject, Perceiver, SCStreamOutput, SCStrea
 
     /// AX handle of an element id from the most recent `observe`.
     func axHandle(_ id: Int) -> AXUIElement? { ax.handle(id) }
+
+    // MARK: live hit-test
+
+    /// What is under a screen point right now, whichever app it belongs to: owning process, and role/title of the
+    /// nearest control (button, link, menu item …) at or above the hit element. nil when nothing answers.
+    public func elementInfo(at point: Point) -> (pid: pid_t, bundleID: String, role: String, title: String)? {
+        guard point.x.isFinite, point.y.isFinite else { return nil }
+        let x = Float(point.x), y = Float(point.y)
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, AXReader.messagingTimeout)
+        var hit: AXUIElement?
+        var pid: pid_t = 0
+        if AXUIElementCopyElementAtPosition(system, x, y, &hit) == .success, let h = hit { AXUIElementGetPid(h, &pid) } else { hit = nil }
+        if hit == nil || pid == getpid() {
+            // Our own pill and overlay let clicks through: ask the app that owns the topmost foreign window there.
+            guard let owner = ScreenPerceiver.topWindowOwner(at: CGPoint(x: point.x, y: point.y)) else { return nil }
+            pid = owner
+            let app = AXUIElementCreateApplication(owner)
+            AXUIElementSetMessagingTimeout(app, AXReader.messagingTimeout)
+            hit = nil
+            if AXUIElementCopyElementAtPosition(app, x, y, &hit) != .success { hit = nil }
+        }
+        guard pid != 0 else { return nil }
+        let bundleID = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
+        func title(of el: AXUIElement) -> String {
+            for attr in [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXHelpAttribute] {
+                if let s = axString(axAttr(el, attr))?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { return String(s.prefix(120)) }
+            }
+            return ""
+        }
+        var role = "", text = ""
+        var current = hit
+        var hops = 0
+        while let el = current, hops < 6 {
+            AXUIElementSetMessagingTimeout(el, AXReader.messagingTimeout)
+            let raw = axString(axAttr(el, kAXRoleAttribute)) ?? ""
+            let own = title(of: el)
+            if hops == 0 { role = AXReader.roleNames[raw] ?? raw; text = own }
+            if ScreenPerceiver.controlRoles.contains(raw) {
+                role = AXReader.roleNames[raw] ?? raw
+                if !own.isEmpty { text = own }           // else keep the text of the label that was hit inside it
+                break
+            }
+            current = axElement(axAttr(el, kAXParentAttribute))
+            hops += 1
+        }
+        return (pid, bundleID, role, text)
+    }
+
+    private static let controlRoles: Set<String> = ["AXButton", "AXLink", "AXMenuItem", "AXMenuBarItem", "AXPopUpButton",
+                                                    "AXMenuButton", "AXCheckBox", "AXRadioButton", "AXTab"]
+
+    /// pid of the frontmost window of another process that contains the point (window list is front to back).
+    static func topWindowOwner(at point: CGPoint) -> pid_t? {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
+        for info in list {
+            guard let pid = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value, pid != getpid(),
+                  let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
+                  let bounds = CGRect(dictionaryRepresentation: boundsDict), bounds.contains(point),
+                  ((info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1) > 0 else { continue }
+            return pid
+        }
+        return nil
+    }
 }
 
 // MARK: - Fingerprint

@@ -91,13 +91,15 @@ Task {
     var config = AgentConfig()
     if let guideWait { config.guideWaitSeconds = guideWait }
     if let contextBudget { config.contextTokenBudget = contextBudget }
-    config.liveState = {
-        let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
-        return LiveState(bundleID: front, secureInputActive: SecureInput.isActive())
+    config.liveState = { LiveState(bundleID: FrontApp.bundleID, secureInputActive: SecureInput.isActive()) }
+    config.hitTest = { point in
+        screen.elementInfo(at: point).map { HitInfo(bundleID: $0.bundleID, role: $0.role, title: $0.title) }
     }
     let started = Date()
     @Sendable func stamp() -> String { String(format: "%6.2fs", Date().timeIntervalSince(started)) }
-    let perceiver: Perceiver = noAX ? NoOutlinePerceiver(screen) : screen
+    // Credential apps are never shown to the model or written to the trace (same wrapper as in the app).
+    let guarded = RedactingPerceiver(screen, liveBundleID: { FrontApp.bundleID })
+    let perceiver: Perceiver = noAX ? NoOutlinePerceiver(guarded) : guarded
 
     let loop = AgentLoop(perceiver: perceiver, actuator: actuator, makeBrain: { ClaudeSession(config: $0) },
                          ui: ConsoleUI(), activity: monitor, config: config, onEvent: { event in

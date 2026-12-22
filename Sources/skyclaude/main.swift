@@ -38,6 +38,22 @@ func ensureApp() {
     do { try AppLauncher.ensureRunning(socket: socketPath, customSocket: customSocket != nil) } catch { fail("\(error)") }
 }
 
+/// While a `run` or `act` is waiting: SIGINT asks the app to stop and keeps waiting for the result; SIGTERM and
+/// SIGHUP ask it to stop and then exit with the usual 128+signal status. (If this process is killed outright the
+/// app notices the closed connection and stops as well.)
+func stopOnSignals() -> [DispatchSourceSignal] {
+    [SIGINT, SIGTERM, SIGHUP].map { number in
+        signal(number, SIG_IGN)
+        let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
+        source.setEventHandler {
+            _ = try? IPCClient.call(path: socketPath, IPCRequest(op: .stop), timeout: 5)
+            if number != SIGINT { exit(128 + number) }
+        }
+        source.resume()
+        return source
+    }
+}
+
 var storeExists: Bool { FileManager.default.fileExists(atPath: IPCPaths.supportDirectory.appendingPathComponent("tasks.sqlite3").path) }
 
 var appIsRunning: Bool { IPCClient.ping(path: socketPath, timeout: 1) != nil }
@@ -63,15 +79,15 @@ case .run(let options):
     let request = IPCRequest(op: .run, request: options.taskRequest(environment: environment),
                              stream: progress != nil && !options.noWait, wait: !options.noWait)
 
-    // Ctrl-C stops the task in the app; the run call then returns the "stopped" result.
-    signal(SIGINT, SIG_IGN)
-    let interrupt = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global())
-    interrupt.setEventHandler { _ = try? IPCClient.call(path: socketPath, IPCRequest(op: .stop), timeout: 5) }
-    interrupt.resume()
+    // Ctrl-C stops the task in the app; the run call then returns the "stopped" result. SIGTERM / SIGHUP (a
+    // tool timeout, a closed terminal) stop it too and end this process. Not for --no-wait: that task is
+    // meant to outlive the command.
+    let signals = options.noWait ? [] : stopOnSignals()
 
     let response = call(request, timeout: nil) { event in
         if let stream = progress, let line = out.progressLine(event, on: stream) { out.write(line, to: stream) }
     }
+    _ = signals
     if options.noWait {
         let id = response.taskId ?? ""
         if options.json { out.json(["taskId": id]) } else { out.write("Started task \(id). Follow it with `skyclaude status`.") }
@@ -144,8 +160,8 @@ case .observe(let imagePath, let json):
     let response = call(IPCRequest(op: .observe, imagePath: absolute))
     guard let o = response.observation else { fail("the app sent no observation") }
     if json { out.json(o) } else {
-        out.write("SCREEN: \(Int(o.screen.x))x\(Int(o.screen.y)). Frontmost app: \(o.app.isEmpty ? "unknown" : o.app) (\(o.bundleID))"
-                  + (o.window.isEmpty ? "" : " — window \"\(o.window)\"") + ". Pointer at \(Int(o.cursor.x)),\(Int(o.cursor.y))."
+        out.write("SCREEN: \(Output.whole(o.screen.x))x\(Output.whole(o.screen.y)). Frontmost app: \(o.app.isEmpty ? "unknown" : o.app) (\(o.bundleID))"
+                  + (o.window.isEmpty ? "" : " — window \"\(o.window)\"") + ". Pointer at \(Output.whole(o.cursor.x)),\(Output.whole(o.cursor.y))."
                   + (o.secureInput ? " A password field has keyboard focus." : ""))
         if let path = o.imagePath { out.write("IMAGE: \(path)") }
         if o.elements.isEmpty { out.write("ELEMENTS: none available; go by the screenshot.") }
@@ -159,7 +175,9 @@ case .act(let lines, let json, let allowTerminal):
     ensureApp()
     var protected: [String] = []
     if !allowTerminal, let terminal = CLIEnvironment.hostTerminalBundleID(environment) { protected.append(terminal) }
+    let signals = stopOnSignals()
     let response = call(IPCRequest(op: .act, lines: lines, protectedBundleIDs: protected), timeout: nil)
+    _ = signals
     let outcomes = response.outcomes ?? []
     if json { out.json(outcomes) } else {
         for o in outcomes { out.write("\(o.isOK ? out.green("✓") : out.red("✗")) \(o.line)  \(out.dim("->")) \(o.outcome)") }
@@ -178,7 +196,7 @@ case .app(let action):
         out.write("SkyClaude restarted.")
     case .status:
         if let pong = IPCClient.ping(path: socketPath, timeout: 1) {
-            out.write("SkyClaude \(pong.version ?? "?") is running (pid \(pong.pid.map(String.init) ?? "?"), \(pong.phase?.rawValue ?? "idle")).")
+            out.write("SkyClaude \(pong.version ?? "?")\(pong.build.map { " build \($0)" } ?? "") is running (pid \(pong.pid.map(String.init) ?? "?"), \(pong.phase?.rawValue ?? "idle")).")
         } else {
             out.write("SkyClaude is not running.")
             exit(CLIExit.failed)

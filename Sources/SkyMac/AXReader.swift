@@ -44,7 +44,8 @@ func axSize(_ v: CFTypeRef?) -> CGSize? {
 }
 func axFrame(_ el: AXUIElement) -> CGRect? {
     guard let p = axPoint(axAttr(el, kAXPositionAttribute)), let s = axSize(axAttr(el, kAXSizeAttribute)) else { return nil }
-    return CGRect(origin: p, size: s)
+    let frame = CGRect(origin: p, size: s)
+    return frame.isUsable ? frame : nil            // apps do report NaN / infinite geometry now and then
 }
 
 /// The application that currently has keyboard focus (fresh even without a running run loop).
@@ -108,7 +109,7 @@ final class AXReader: @unchecked Sendable {
 
     func handle(_ id: Int) -> AXUIElement? { lock.lock(); defer { lock.unlock() }; return handles[id] }
 
-    private static let roleNames: [String: String] = [
+    static let roleNames: [String: String] = [
         "AXButton": "button", "AXTextField": "textfield", "AXTextArea": "textarea", "AXCheckBox": "checkbox",
         "AXRadioButton": "radio", "AXPopUpButton": "popup", "AXMenuButton": "popup", "AXMenuItem": "menuitem",
         "AXMenuBarItem": "menuitem", "AXLink": "link", "AXSlider": "slider", "AXRow": "row", "AXCell": "cell",
@@ -136,7 +137,8 @@ final class AXReader: @unchecked Sendable {
         var subrole: String { axString(v[1]) ?? "" }
         var frame: CGRect? {
             guard let p = axPoint(v[5]), let s = axSize(v[6]) else { return nil }
-            return CGRect(origin: p, size: s)
+            let frame = CGRect(origin: p, size: s)
+            return frame.isUsable ? frame : nil
         }
     }
 
@@ -316,9 +318,12 @@ final class AXReader: @unchecked Sendable {
                 for item in items where !w.expired {
                     let isOpen = open.contains { CFEqual($0, item) }
                     guard let a = fetch(item), let f = a.frame, f.width >= 1 else { continue }
+                    // A menu bar on another display does not intersect the main screen: CGRect.null (origin +∞).
+                    let visible = f.intersection(w.screen)
+                    guard visible.isUsable, visible.width >= 1, visible.height >= 1 else { continue }
                     w.visited.insert(ElementKey(el: item))
                     w.raws.append(Raw(role: "menuitem", title: AXReader.clean(axString(a.v[2]), 60), value: nil,
-                                      frame: f.intersection(w.screen), enabled: axBool(a.v[7]) ?? true,
+                                      frame: visible, enabled: axBool(a.v[7]) ?? true,
                                       focused: false, secure: false, el: item))
                     if isOpen {
                         for c in axElements(a.v[9]) { walk(c, depth: 1, clip: w.screen, sink: nil, inRow: false, w) }
@@ -328,7 +333,7 @@ final class AXReader: @unchecked Sendable {
         }
 
         // Reading order: top-to-bottom in ~10 pt bands, then left-to-right.
-        let sorted = w.raws.filter { !($0.role == "menuitem" && $0.title.isEmpty) }.sorted { a, b in
+        let sorted = w.raws.filter { $0.frame.isUsable && !($0.role == "menuitem" && $0.title.isEmpty) }.sorted { a, b in
             let ya = (a.frame.minY / 10).rounded(.down), yb = (b.frame.minY / 10).rounded(.down)
             if ya != yb { return ya < yb }
             if a.frame.minX != b.frame.minX { return a.frame.minX < b.frame.minX }

@@ -26,6 +26,12 @@ protocol PlatformServices: AnyObject, Sendable {
     /// Our windows changed: make sure the perceiver keeps them out of captured frames.
     func refreshWindowExclusion() async
     func permissions() -> PermissionState
+    /// Live hit-test: what is under this screen point right now, whichever app owns it. nil = unknown.
+    func hitTest(_ point: Point) -> HitInfo?
+    /// True while the pointer is where synthetic input left it rather than where the human moved it.
+    var pointerPlacedByAgent: Bool { get }
+    /// Synchronously releases buttons and modifier keys the actuator is holding (for the way out of the process).
+    func releaseHeldInput()
 }
 
 // MARK: - Demo platform
@@ -61,6 +67,9 @@ final class DemoPlatform: PlatformServices, @unchecked Sendable {
     func start() async throws {}
     func refreshWindowExclusion() async {}
     func permissions() -> PermissionState { PermissionState() }
+    func hitTest(_ point: Point) -> HitInfo? { nil }
+    var pointerPlacedByAgent: Bool { false }
+    func releaseHeldInput() {}
 }
 
 final class DemoPerceiver: Perceiver, @unchecked Sendable {

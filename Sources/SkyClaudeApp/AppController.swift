@@ -21,6 +21,13 @@ final class AppController: NSObject, NSApplicationDelegate, AgentUI {
     /// Result of the latest `observe` over IPC; `act` resolves element ids against it.
     var actObservation: Observation?
     var directActionRunning = false
+    /// The running `skyclaude act` batch; cancelled by Esc Esc, the stop hotkey and `skyclaude stop`.
+    var directTask: Task<[IPCActOutcome], Never>?
+    private var quitting = false
+    private var didShutDown = false
+    private var signalSources: [DispatchSourceSignal] = []
+    /// Identifies this build to the CLI (see `BuildInfo`); read once at launch, so a rebuilt bundle is noticed.
+    let buildStamp: String = BuildInfo.stamp(forAppBinary: Bundle.main.executablePath ?? CommandLine.arguments[0]) ?? "unknown"
     private var stopHotkeyActive = false
     private var voice: VoiceService?
     private lazy var speaker = Speaker()
@@ -37,6 +44,7 @@ final class AppController: NSObject, NSApplicationDelegate, AgentUI {
         let sink: EventSink
         let startedAt = Date()
         var turns = 0
+        var stopRequested = false
         var task: Task<TaskResult, Never>?
         init(id: String, request: TaskRequest, loop: AgentLoop, sink: EventSink) {
             self.id = id; self.request = request; self.loop = loop; self.sink = sink
@@ -70,7 +78,7 @@ final class AppController: NSObject, NSApplicationDelegate, AgentUI {
     // MARK: - Launch
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        Log.info("SkyClaude \(Self.version) starting (pid \(getpid()), platform \(platform.name), data \(options.dataDir.path))")
+        Log.info("SkyClaude \(Self.version) build \(buildStamp) starting (pid \(getpid()), platform \(platform.name), data \(options.dataDir.path))")
 
         do {
             let store = try TaskStore(directory: options.dataDir)
@@ -86,6 +94,7 @@ final class AppController: NSObject, NSApplicationDelegate, AgentUI {
         pill.onStop = { [weak self] in self?.stopTask(reason: "stop button") }
         pill.onOpenLauncher = { [weak self] in self?.showLauncher() }
         pill.onPositionChanged = { [weak self] p in self?.updateSettings { $0.pillPosition = p } }
+        pill.pointerPlacedByAgent = { [platform] in platform.pointerPlacedByAgent }
         launcher = LauncherController(focus: focus)
         launcher.onSubmit = { [weak self] prompt, mode, model in self?.submitFromLauncher(prompt: prompt, mode: mode, model: model) }
         launcher.onConfigure = { [weak self] mode, model in self?.prewarm(mode: mode, model: model) }
@@ -103,7 +112,7 @@ final class AppController: NSObject, NSApplicationDelegate, AgentUI {
 
         platform.speed = settings.speed.factor
         platform.onDoubleEscape = { [weak self] in
-            DispatchQueue.main.async { if self?.isBusy == true { self?.stopTask(reason: "Esc Esc") } }
+            DispatchQueue.main.async { self?.stopTask(reason: "Esc Esc") }
         }
         if options.noHotkey {
             Log.info("hotkey disabled by --no-hotkey")
@@ -140,10 +149,54 @@ final class AppController: NSObject, NSApplicationDelegate, AgentUI {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        shutDown()
+    }
+
+    /// SIGTERM / SIGINT / SIGHUP end the app the same way as Quit: stop, release input, end children.
+    func installSignalHandlers() {
+        for number in [SIGTERM, SIGINT, SIGHUP] {
+            signal(number, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
+            source.setEventHandler { [weak self] in
+                MainActor.assumeIsolated { self?.requestQuit(reason: "signal \(number)") }
+            }
+            source.resume()
+            signalSources.append(source)
+        }
+    }
+
+    /// Every way out (menu, IPC quit, signals): stop what is running, give it a moment to wind down so the task
+    /// is recorded as stopped, then clean up synchronously and exit. A second request exits at once.
+    func requestQuit(reason: String) {
+        if quitting {
+            shutDown()
+            exit(0)
+        }
+        quitting = true
+        Log.info("quit requested (\(reason))")
+        stopTask(reason: "quit")
+        Task { @MainActor in
+            let deadline = Date().addingTimeInterval(2)
+            while current != nil || directTask != nil, Date() < deadline {
+                try? await Task.sleep(nanoseconds: 40_000_000)
+            }
+            shutDown()
+            exit(0)
+        }
+    }
+
+    /// Synchronous and idempotent: nothing here may depend on the run loop continuing.
+    private func shutDown() {
+        guard !didShutDown else { return }
+        didShutDown = true
+        quitting = true
         current?.loop.stop()
-        voice?.shutdown()
+        directTask?.cancel()
+        platform.releaseHeldInput()            // a button or modifier we hold must not outlive the process
+        voice?.shutdown()                      // ends whisper-server
         if settings.speakReplies { speaker.stop() }
         pool.discard()
+        ClaudeSession.terminateAll()           // `claude` children, including a pre-warmed one mid-startup
         ipc?.stop()
         Log.info("SkyClaude quitting")
         Log.shared.flush()
@@ -169,7 +222,10 @@ final class AppController: NSObject, NSApplicationDelegate, AgentUI {
             Log.shared.flush()
             exit(0)
         } catch {
-            Log.error("IPC server failed to start: \(error)")
+            // Without the socket nobody could reach this instance (not even to quit it) while it holds the hotkey.
+            Log.error("IPC server failed to start: \(error); exiting")
+            Log.shared.flush()
+            exit(1)
         }
     }
 
@@ -300,6 +356,7 @@ final class AppController: NSObject, NSApplicationDelegate, AgentUI {
         var config = AgentConfig()
         let platform = self.platform
         config.liveState = { platform.liveState() }
+        config.hitTest = { platform.hitTest($0) }
         platform.speed = settings.speed.factor
 
         let loop = AgentLoop(perceiver: platform.perceiver, actuator: platform.actuator, makeBrain: makeBrain, ui: self,
@@ -340,14 +397,34 @@ final class AppController: NSObject, NSApplicationDelegate, AgentUI {
     }
 
     /// Stops the running task (Esc Esc, Stop button, stop hotkey, menu, IPC). Returns its id.
+    /// Also ends a running `skyclaude act` batch. `onlyID` limits the stop to that task (a client that went away
+    /// must not stop a later task).
     @discardableResult
-    func stopTask(reason: String) -> String? {
-        guard let running = current else { return nil }
+    func stopTask(reason: String, onlyID: String? = nil) -> String? {
+        guard let running = current else {
+            guard onlyID == nil, let direct = directTask, !direct.isCancelled else { return nil }
+            Log.info("stop requested for direct actions (\(reason))")
+            direct.cancel()
+            pill.cancelPrompts()
+            return "direct actions"
+        }
+        if let onlyID, running.id != onlyID { return nil }
         Log.info("stop requested for task \(running.id) (\(reason))")
+        running.stopRequested = true
         running.loop.stop()
         pill.cancelPrompts()
         return running.id
     }
+
+    /// No question is put to the user once the work it belongs to has been stopped.
+    private var promptsRefused: Bool {
+        if quitting { return true }
+        if let running = current { return running.stopRequested }
+        if let direct = directTask { return direct.isCancelled }
+        return false
+    }
+
+    func setStopHotkeyForDirectActions(active: Bool) { setStopHotkey(active: active) }
 
     private func setPhase(_ phase: AgentPhase) {
         self.phase = phase
@@ -402,6 +479,7 @@ final class AppController: NSObject, NSApplicationDelegate, AgentUI {
     }
 
     func confirm(_ question: String) async -> Bool {
+        guard !promptsRefused else { return false }
         Log.info("confirm asked: \(CommandDescriber.truncate(question, 160))")
         let approved = await pill.confirm(question, mode: settings.confirmMode, seconds: settings.countdownSeconds)
         current?.sink.note("confirm", ["question": question, "approved": approved ? "true" : "false"])
@@ -411,6 +489,7 @@ final class AppController: NSObject, NSApplicationDelegate, AgentUI {
     }
 
     func ask(_ question: String) async -> String? {
+        guard !promptsRefused else { return nil }
         Log.info("ask: \(CommandDescriber.truncate(question, 160))")
         let answer = await pill.ask(question)
         current?.sink.note("ask", ["question": question, "answered": answer == nil ? "false" : "true"])

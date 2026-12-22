@@ -19,6 +19,8 @@ DESCRIBE=$(git describe --tags --always --dirty 2>/dev/null || echo unknown)
 VERSION=$(git describe --tags --abbrev=0 2>/dev/null | sed -E 's/^v//' || true)
 [[ "$VERSION" =~ '^[0-9]+(\.[0-9]+){0,2}$' ]] || VERSION=0.1.0
 BUILD=$(git rev-list --count HEAD 2>/dev/null || echo 1)
+# Build stamp: answers `ping`, so the CLI notices that a running app is not this build (and restarts it).
+STAMP="$DESCRIBE.$BUILD.$(date -u +%Y%m%dT%H%M%SZ)"
 
 echo "==> assembling $APP ($VERSION, build $BUILD, $DESCRIBE)"
 rm -rf "$APP"
@@ -55,6 +57,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundleVersion</key><string>$BUILD</string>
   <key>SkyClaudeRevision</key><string>$DESCRIBE</string>
+  <key>SkyClaudeBuildStamp</key><string>$STAMP</string>
   <key>CFBundleDevelopmentRegion</key><string>en</string>
   <key>CFBundleLocalizations</key><array><string>en</string><string>de</string></array>
   <key>LSUIElement</key><true/>

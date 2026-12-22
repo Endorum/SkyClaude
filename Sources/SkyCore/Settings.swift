@@ -35,6 +35,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// Where the user dragged the status pill (top-centre of the pill, top-left screen coordinates). nil = default spot.
     public var pillPosition: Point?
 
+    /// Stop hotkey used when the launcher hotkey has been set to the default stop hotkey.
+    public static let alternateStopHotkey = "ctrl+opt+shift+."
     public static let voiceLanguages = ["auto", "de", "en"]
 
     public init() {}
@@ -69,6 +71,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
         let d = AppSettings()
         if KeyNames.normalize(hotkey) == nil { hotkey = d.hotkey }
         if KeyNames.normalize(stopHotkey) == nil { stopHotkey = d.stopHotkey }
+        // One combo cannot be both: registering the stop hotkey would replace the launcher hotkey and unregistering
+        // it at task end would remove the key altogether.
+        if KeyNames.normalize(stopHotkey) == KeyNames.normalize(hotkey) {
+            stopHotkey = KeyNames.normalize(d.stopHotkey) != KeyNames.normalize(hotkey) ? d.stopHotkey : AppSettings.alternateStopHotkey
+        }
         if defaultModel.trimmingCharacters(in: .whitespaces).isEmpty { defaultModel = d.defaultModel }
         if !countdownSeconds.isFinite { countdownSeconds = d.countdownSeconds }
         countdownSeconds = min(max(countdownSeconds, 1), 30)

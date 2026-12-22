@@ -147,6 +147,8 @@ public struct IPCResponse: Codable, Sendable {
     public var pid: Int32?
     public var phase: AgentPhase?
     public var diagnostics: IPCDiagnostics?
+    /// ping: which build of the app is answering (see `BuildInfo`); nil from apps older than the handshake.
+    public var build: String?
     // run
     public var taskId: String?
     public var result: TaskResult?
@@ -171,6 +173,8 @@ public struct IPCResponse: Codable, Sendable {
 public enum IPCMessage: Sendable {
     case event(requestID: String, AgentEvent)
     case response(IPCResponse)
+    /// An event kind this client does not know (a newer app). Skipped, never an error.
+    case unknownEvent(requestID: String, name: String)
 }
 
 public struct IPCError: Error, Equatable, Sendable, CustomStringConvertible {
@@ -189,6 +193,10 @@ extension AgentEvent: Codable {
         case event, taskId, request, turn, text, raw, outcome, seconds, usage, result
         case app, bundleID, window, elements
     }
+
+    /// Every event name this build can decode.
+    public static let knownNames: Set<String> = ["taskStarted", "turnStarted", "observed", "modelText", "command",
+                                                 "userInterrupted", "turnEnded", "taskEnded"]
 
     public var name: String {
         switch self {
@@ -310,7 +318,8 @@ public enum IPCCodec {
     public static func decodeMessage(_ line: Data) throws -> IPCMessage {
         let d = decoder()
         let probe = try d.decode(Probe.self, from: line)
-        if probe.event != nil {
+        if let name = probe.event {
+            guard AgentEvent.knownNames.contains(name) else { return .unknownEvent(requestID: probe.id ?? "", name: name) }
             return .event(requestID: probe.id ?? "", try d.decode(AgentEvent.self, from: line))
         }
         guard probe.ok != nil else { throw IPCError("unexpected line from the app: \(String(decoding: line.prefix(200), as: UTF8.self))") }
@@ -458,6 +467,8 @@ public final class IPCClient {
                 if id == request.id { onEvent(event) }
             case .response(let response):
                 if response.id == request.id || response.id.isEmpty { return response }
+            case .unknownEvent:
+                continue
             }
         }
         throw IPCError("the app closed the connection before answering")
@@ -525,6 +536,12 @@ public final class IPCServer: @unchecked Sendable {
         guard bound == true else {
             Darwin.close(fd)
             if bound == nil { _ = try Sock.address(path) }  // rethrows "path too long"
+            if bindErrno == EADDRINUSE, let probe = try? Sock.open() {
+                // Lost a start-up race: another instance bound the path between our check and our bind.
+                let alive = (try? Sock.connect(probe, path)) == true
+                Darwin.close(probe)
+                if alive { throw IPCError.alreadyRunning }
+            }
             throw IPCError("cannot bind \(path): \(String(cString: strerror(bindErrno)))")
         }
         chmod(path, 0o600)
@@ -580,8 +597,11 @@ public final class IPCServer: @unchecked Sendable {
         }
     }
 
+    /// Requests still being handled when the client goes away are cancelled, so a handler can tie work to its
+    /// caller (`withTaskCancellationHandler`): a killed `skyclaude run` must not leave the agent running.
     private func serve(_ connection: Connection) {
         let handler = self.handler
+        defer { connection.cancelPending() }
         while let line = connection.readLine() {
             if line.isEmpty { continue }
             let request: IPCRequest
@@ -589,13 +609,16 @@ public final class IPCServer: @unchecked Sendable {
                 connection.send(IPCResponse(id: Self.requestID(in: line), ok: false, error: "bad request: \(Self.describe(error))"))
                 continue
             }
-            Task.detached {
+            let token = UUID()
+            let task = Task.detached {
                 var response = await handler(request) { event in
                     if let data = try? IPCCodec.eventLine(requestID: request.id, event) { connection.write(data) }
                 }
                 response.id = request.id
                 connection.send(response)
+                connection.finished(token)
             }
+            connection.track(token, task)
         }
     }
 
@@ -614,18 +637,28 @@ public final class IPCServer: @unchecked Sendable {
         }
     }
 
-    /// One accepted client. Writes are serialised; nothing is written after `close`.
+    /// One accepted client. Writes never block the caller: they are queued (bounded) and written on the
+    /// connection's own queue, so a client that stops reading cannot stall the agent loop. A client whose backlog
+    /// exceeds the limit is dropped. Nothing is written after `close`.
     private final class Connection: @unchecked Sendable {
+        /// Unsent bytes a client may have queued before it is considered stuck.
+        static let maxBacklog = 1 << 20
+
         private let lock = NSLock()
+        private let writer = DispatchQueue(label: "skyclaude.ipc.write")
         private var fd: Int32
+        private var closed = false
+        private var backlog = 0
         private var lines = LineBuffer()
+        private var pending: [UUID: Task<Void, Never>] = [:]
+        private var disconnected = false
 
         init(fd: Int32) { self.fd = fd }
 
         func readLine() -> Data? {
             while true {
                 if let line = lines.nextLine() { return line }
-                lock.lock(); let current = fd; lock.unlock()
+                lock.lock(); let current = closed ? -1 : fd; lock.unlock()
                 guard current >= 0 else { return nil }
                 var chunk = [UInt8](repeating: 0, count: 65536)
                 let n = chunk.withUnsafeMutableBytes { Darwin.read(current, $0.baseAddress, $0.count) }
@@ -636,21 +669,66 @@ public final class IPCServer: @unchecked Sendable {
         }
 
         func write(_ data: Data) {
-            lock.lock(); defer { lock.unlock() }
-            guard fd >= 0 else { return }
-            if !Sock.writeAll(fd, data) { shutdown(fd, SHUT_RDWR) }   // reader thread then closes
+            lock.lock()
+            guard !closed else { lock.unlock(); return }
+            guard backlog + data.count <= Connection.maxBacklog else {
+                closed = true
+                shutdown(fd, SHUT_RDWR)                     // stuck client: wakes its reader thread, which cleans up
+                lock.unlock()
+                return
+            }
+            backlog += data.count
+            let target = fd
+            lock.unlock()
+            writer.async { [self] in
+                lock.lock(); let dead = closed; lock.unlock()
+                let ok = dead ? false : Sock.writeAll(target, data)
+                lock.lock()
+                backlog -= data.count
+                if !ok, !closed { closed = true; shutdown(target, SHUT_RDWR) }
+                lock.unlock()
+            }
         }
 
         func send(_ response: IPCResponse) {
-            if let data = try? IPCCodec.line(response) { write(data) }
+            if let data = try? IPCCodec.line(response) { write(data); return }
+            // E.g. a non-finite number in the payload: the caller must still get an answer.
+            let fallback = IPCResponse(id: response.id, ok: false, error: "internal: the response could not be encoded")
+            if let data = try? IPCCodec.line(fallback) { write(data) }
+        }
+
+        func track(_ token: UUID, _ task: Task<Void, Never>) {
+            lock.lock()
+            let gone = disconnected
+            if !gone { pending[token] = task }
+            lock.unlock()
+            if gone { task.cancel() }
+        }
+
+        func finished(_ token: UUID) {
+            lock.lock(); pending[token] = nil; lock.unlock()
+        }
+
+        /// The client is gone: cancel what it was still waiting for.
+        func cancelPending() {
+            lock.lock()
+            disconnected = true
+            let tasks = Array(pending.values)
+            pending.removeAll()
+            lock.unlock()
+            tasks.forEach { $0.cancel() }
         }
 
         func close() {
-            lock.lock(); defer { lock.unlock() }
-            guard fd >= 0 else { return }
-            shutdown(fd, SHUT_RDWR)
-            Darwin.close(fd)
+            lock.lock()
+            let target = fd
+            let already = fd < 0
+            closed = true
             fd = -1
+            lock.unlock()
+            guard !already else { return }
+            shutdown(target, SHUT_RDWR)                     // unblocks a write in progress
+            writer.async { Darwin.close(target) }           // after that write has returned, so the fd is not reused under it
         }
     }
 }

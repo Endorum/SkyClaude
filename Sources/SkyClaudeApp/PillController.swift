@@ -10,6 +10,11 @@ final class PillController: NSObject {
     var onOpenLauncher: (() -> Void)?
     /// Top-centre of the pill in top-left screen coordinates, after the user dragged it.
     var onPositionChanged: ((Point) -> Void)?
+    /// True while the pointer is where the agent put it (not where the human pointed): the pill then lets clicks
+    /// through to what is underneath, which is what the model saw.
+    var pointerPlacedByAgent: () -> Bool = { false }
+    /// An unanswered question is given up after this long, so a task never waits for ever.
+    nonisolated static let askTimeout: TimeInterval = 120
 
     let model = PillModel()
     private let panel: KeyPanel
@@ -152,10 +157,11 @@ final class PillController: NSObject {
         return await withCheckedContinuation { confirmContinuation = $0 }
     }
 
-    /// Shows the question with a text field. nil when the user skips it.
-    func ask(_ question: String) async -> String? {
+    /// Shows the question with a text field. nil when the user skips it or does not answer within `timeout`.
+    func ask(_ question: String, timeout: TimeInterval = PillController.askTimeout) async -> String? {
         cancelPrompts()
         present(.ask(question: question))
+        promptTimer = schedule(timeout) { [weak self] in self?.resolveAsk(nil) }
         return await withCheckedContinuation { askContinuation = $0 }
     }
 
@@ -331,7 +337,8 @@ final class PillController: NSObject {
             NSRect(x: frame.minX + r.minX, y: frame.maxY - r.maxY, width: r.width, height: r.height).insetBy(dx: -2, dy: -2).contains(mouse)
         }
         hovering = inside
-        let ignore = !inside && dragStart == nil
+        // A pointer parked on the pill by the agent does not count: its click belongs to the window underneath.
+        let ignore = (!inside || pointerPlacedByAgent()) && dragStart == nil
         if panel.ignoresMouseEvents != ignore { panel.ignoresMouseEvents = ignore }
     }
 

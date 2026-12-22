@@ -98,7 +98,8 @@ private func json(_ data: Data) -> [String: Any] {
     @Test func garbageLinesAreRejected() {
         #expect(throws: (any Error).self) { try IPCCodec.decodeMessage(Data("{}".utf8)) }
         #expect(throws: (any Error).self) { try IPCCodec.decodeMessage(Data("nope".utf8)) }
-        #expect(throws: (any Error).self) { try IPCCodec.decodeMessage(Data(#"{"event":"mystery"}"#.utf8)) }
+        // A known event with missing fields is garbage; an unknown event kind (newer app) is skipped instead.
+        #expect(throws: (any Error).self) { try IPCCodec.decodeMessage(Data(#"{"event":"turnStarted"}"#.utf8)) }
     }
 }
 

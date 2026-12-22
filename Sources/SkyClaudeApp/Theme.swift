@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import SkyCore
+import SkyMac
 
 /// Colours and metrics shared by all SkyClaude surfaces. One warm accent; everything else is system material.
 enum Theme {
@@ -155,6 +156,24 @@ final class KeyPanel: NSPanel {
     var allowsKey = true
     override var canBecomeKey: Bool { allowsKey }
     override var canBecomeMain: Bool { false }
+
+    /// Our panels belong to the human. A click, drag or scroll synthesized by our own actuator (it carries our
+    /// event tag) is aimed at what the model saw in the frame — from which our windows are excluded — and must not
+    /// press Stop or type into the launcher.
+    override func sendEvent(_ event: NSEvent) {
+        if KeyPanel.isAgentPointerEvent(event) { return }
+        super.sendEvent(event)
+    }
+
+    static func isAgentPointerEvent(_ event: NSEvent) -> Bool {
+        switch event.type {
+        case .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp,
+             .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel:
+            return event.cgEvent?.getIntegerValueField(.eventSourceUserData) == skySyntheticEventTag
+        default:
+            return false
+        }
+    }
 
     static func make(size: NSSize) -> KeyPanel {
         let p = KeyPanel(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel],

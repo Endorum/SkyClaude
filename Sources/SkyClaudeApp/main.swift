@@ -32,5 +32,6 @@ MainActor.assumeIsolated {
 
     let controller = AppController(options: options, platform: platform)
     application.delegate = controller
+    controller.installSignalHandlers()
     application.run()
 }

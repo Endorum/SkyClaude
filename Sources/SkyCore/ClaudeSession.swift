@@ -114,6 +114,32 @@ public final class ClaudeSession: Brain, @unchecked Sendable {
         }
     }
 
+    // MARK: - Live children
+
+    private static let registryLock = NSLock()
+    nonisolated(unsafe) private static var liveChildren: [Process] = []
+
+    private static func register(_ process: Process) {
+        registryLock.lock()
+        liveChildren.removeAll { !$0.isRunning }
+        liveChildren.append(process)
+        registryLock.unlock()
+    }
+
+    /// Synchronously ends every `claude` child of this process (SIGTERM, SIGKILL after `grace` seconds). For the
+    /// way out of the app, where no async shutdown gets to run.
+    public static func terminateAll(grace: Double = 0.5) {
+        registryLock.lock()
+        let children = liveChildren.filter(\.isRunning)
+        liveChildren.removeAll()
+        registryLock.unlock()
+        guard !children.isEmpty else { return }
+        children.forEach { kill($0.processIdentifier, SIGTERM) }
+        let deadline = Date().addingTimeInterval(grace)
+        while Date() < deadline, children.contains(where: \.isRunning) { usleep(20_000) }
+        for child in children where child.isRunning { kill(child.processIdentifier, SIGKILL) }
+    }
+
     // MARK: - Diagnostics
 
     /// Model and auth source reported by the CLI; nil until the first turn has started.
@@ -287,6 +313,7 @@ public final class ClaudeSession: Brain, @unchecked Sendable {
         }
         process = child
         _pid = child.processIdentifier
+        ClaudeSession.register(child)
         stdinHandle = stdin.fileHandleForWriting
         stdoutHandle = stdout.fileHandleForReading
         stderrHandle = stderr.fileHandleForReading

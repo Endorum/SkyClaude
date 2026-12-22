@@ -68,6 +68,10 @@ public final class VoiceInput: @unchecked Sendable {
     /// Whether whisper and its model are installed; the reason says what is missing.
     public func availability() -> (ok: Bool, reason: String) { transcriber.isAvailable() }
 
+    /// Loads the speech model in the background (≈3 s) so the first utterance is not slowed down by it. Call when the
+    /// launcher opens; `startListening()` does it too. Touches neither the microphone nor any permission.
+    public func prewarm() { transcriber.prewarm() }
+
     /// Starts recording (the first call ever shows the macOS microphone prompt) and loads the speech model meanwhile.
     /// Returns at once; a failure arrives as `.error` state and is thrown by `finish()`.
     public func startListening() {
@@ -215,18 +219,28 @@ public final class Speaker: NSObject, AVSpeechSynthesizerDelegate, @unchecked Se
         if done { DispatchQueue.main.async { self.onFinish?() } }
     }
 
-    public func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) { finishedOne() }
-    public func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) { finishedOne() }
+    public func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) { finished(utterance) }
+    public func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) { finished(utterance) }
+
+    private var renders: [ObjectIdentifier: () -> Void] = [:]
+    private func finished(_ utterance: AVSpeechUtterance) {
+        lock.lock()
+        let render = renders.removeValue(forKey: ObjectIdentifier(utterance))
+        lock.unlock()
+        if let render { render() } else { finishedOne() }
+    }
 
     /// Renders the text to a 16-bit WAV file instead of the speakers.
     public func render(_ text: String, language: String? = nil, to url: URL) async throws {
         let u = utterance(text, language: language)
         let collector = RenderCollector()
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            let done = { collector.finish { c.resume() } }
+            lock.lock(); renders[ObjectIdentifier(u)] = done; lock.unlock()
             DispatchQueue.main.async {
                 self.synthesizer.write(u) { buffer in
                     guard let pcm = buffer as? AVAudioPCMBuffer else { return }
-                    if pcm.frameLength == 0 { collector.finish { c.resume() } } else { collector.append(pcm) }
+                    if pcm.frameLength == 0 { done() } else { collector.append(pcm) }
                 }
             }
         }

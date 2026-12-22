@@ -465,6 +465,7 @@ final class WhisperServer: @unchecked Sendable {
     var isRunning: Bool { process.isRunning }
 
     static func launch(binary: String, config: VoiceConfig) async throws -> WhisperServer {
+        removeStaleDirectories()
         // sun_path holds 104 bytes; /tmp keeps the path short whatever the user name is.
         let dir = URL(fileURLWithPath: "/tmp/skyclaude-whisper-\(getuid())-\(getpid())-\(UUID().uuidString.prefix(8))", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -508,6 +509,16 @@ final class WhisperServer: @unchecked Sendable {
             try? FileManager.default.removeItem(at: warm)
         }
         return server
+    }
+
+    /// Socket directories of earlier processes that were killed before they could clean up.
+    static func removeStaleDirectories() {
+        let prefix = "skyclaude-whisper-\(getuid())-"
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: "/tmp")) ?? [] where name.hasPrefix(prefix) {
+            let parts = name.dropFirst(prefix.count).split(separator: "-")
+            guard parts.count == 2, let pid = Int32(parts[0]), pid != getpid(), kill(pid, 0) != 0, errno == ESRCH else { continue }
+            try? FileManager.default.removeItem(atPath: "/tmp/" + name)
+        }
     }
 
     func stop() {

@@ -49,7 +49,12 @@ public final class SpotlightSearch: FileSearcher, @unchecked Sendable {
             let hits = words.filter { name.contains($0) }.count
             return (-hits, path.components(separatedBy: "/").count)
         }
-        return paths.filter { p in !noise.contains { p.contains($0) } && !(p as NSString).lastPathComponent.hasPrefix(".") }
+        // iCloud Drive lives under ~/Library/Mobile Documents and is the one part of Library that holds documents.
+        func isNoise(_ p: String) -> Bool {
+            let checked = p.replacingOccurrences(of: "/Library/Mobile Documents/", with: "/iCloud/")
+            return noise.contains { checked.contains($0) }
+        }
+        return paths.filter { p in !isNoise(p) && !(p as NSString).lastPathComponent.hasPrefix(".") }
             .sorted { score($0) < score($1) }
     }
 

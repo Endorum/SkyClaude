@@ -19,3 +19,8 @@ import Testing
     #expect(!SpotlightSearch.isDocument("/a/stderr.log"))
     #expect(!SpotlightSearch.isDocument("/a/image.png"))
 }
+
+@Test func iCloudDriveIsSearchedAlthoughItLivesInLibrary() {
+    let icloud = "/Users/x/Library/Mobile Documents/com~apple~CloudDocs/Verträge/Mietvertrag.pdf"
+    #expect(SpotlightSearch.rank([icloud, "/Users/x/Library/Caches/Mietvertrag.pdf"], query: "Mietvertrag") == [icloud])
+}

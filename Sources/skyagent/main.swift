@@ -32,6 +32,7 @@ var model = "haiku", mode = TaskMode.doIt, confirm = ConfirmPolicy.deny
 var maxTurns = 40, maxSeconds = 240.0, traceDir: String?, json = false, speed = 1.0, noAX = false
 var protected: [String] = []
 var guideWait: Double?
+var contextBudget: Int?
 while !args.isEmpty {
     let flag = args.removeFirst()
     func value() -> String { guard !args.isEmpty else { usage() }; return args.removeFirst() }
@@ -47,6 +48,7 @@ while !args.isEmpty {
     case "--no-ax": noAX = true
     case "--protect": protected.append(value())
     case "--guide-wait": guideWait = Double(value())
+    case "--context-budget": contextBudget = Int(value())
     default: usage()
     }
 }
@@ -88,6 +90,7 @@ Task {
     let trace: TraceWriter? = traceDir.flatMap { try? TraceWriter(directory: URL(fileURLWithPath: $0)) }
     var config = AgentConfig()
     if let guideWait { config.guideWaitSeconds = guideWait }
+    if let contextBudget { config.contextTokenBudget = contextBudget }
     config.liveState = {
         let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
         return LiveState(bundleID: front, secureInputActive: SecureInput.isActive())

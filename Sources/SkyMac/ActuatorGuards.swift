@@ -41,13 +41,25 @@ public enum LaunchTarget {
 }
 
 /// `press`/`set`/`focus` work through accessibility, which also reaches background apps. The element handle comes
-/// from an earlier observation, so it must still belong to the app that is in front now.
+/// from an earlier observation, so the app that observation was read from must still be the one in front now.
+/// The comparison uses the pid of the app the outline was read from, not the element's own pid: web content,
+/// open/save panels and share sheets are served by helper processes of the frontmost app.
 public enum ElementOwnership {
-    public static func check(id: Int, ownerPID: Int32?, ownerName: String?, frontPID: Int32?) throws {
-        guard let ownerPID else { throw ActionError("element #\(id) is gone") }
-        guard let frontPID, frontPID == ownerPID else {
-            let owner = (ownerName?.isEmpty == false) ? ownerName! : "another app"
+    public static func check(id: Int, snapshotPID: Int32?, snapshotName: String?, frontPID: Int32?) throws {
+        guard let snapshotPID, snapshotPID != 0 else { throw ActionError("no element #\(id) in the last observation") }
+        guard let frontPID, frontPID == snapshotPID else {
+            let owner = (snapshotName?.isEmpty == false) ? snapshotName! : "another app"
             throw ActionError("element #\(id) belongs to \(owner), which is no longer frontmost; look again")
+        }
+    }
+
+    /// The click that replaces an unsupported AXPress lands on whatever window is on top at that point. It is only
+    /// sent when that window belongs to the observed app (`topWindowPID` nil = could not be determined).
+    public static func checkClickFallback(id: Int, snapshotPID: Int32, topWindowPID: Int32?, topWindowOwner: String?) throws {
+        guard let topWindowPID else { throw ActionError("element #\(id) cannot be pressed and what is at its position is unknown; look again") }
+        guard topWindowPID == snapshotPID else {
+            let owner = (topWindowOwner?.isEmpty == false) ? topWindowOwner! : "another app"
+            throw ActionError("element #\(id) is covered by a window of \(owner); look again")
         }
     }
 }
@@ -58,10 +70,12 @@ public struct HeldInput: Equatable, Sendable {
     public private(set) var button: MouseButton?
     public private(set) var position = CGPoint.zero
     public private(set) var modifiers: [UInt16] = []
+    /// Non-modifier keys whose key-down was posted and whose key-up is still owed.
+    public private(set) var keys: [UInt16] = []
 
     public init() {}
 
-    public var isEmpty: Bool { button == nil && modifiers.isEmpty }
+    public var isEmpty: Bool { button == nil && modifiers.isEmpty && keys.isEmpty }
 
     public mutating func press(_ button: MouseButton, at point: CGPoint) { self.button = button; position = point }
     public mutating func moved(to point: CGPoint) { if button != nil { position = point } }
@@ -69,24 +83,45 @@ public struct HeldInput: Equatable, Sendable {
     public mutating func press(modifier code: UInt16) { if !modifiers.contains(code) { modifiers.append(code) } }
     public mutating func release(modifier code: UInt16) { modifiers.removeAll { $0 == code } }
 
-    /// Everything that has to be released now, modifiers in reverse order of pressing; the record is cleared.
-    public mutating func drain() -> (button: MouseButton?, position: CGPoint, modifiers: [UInt16]) {
-        let out = (button, position, Array(modifiers.reversed()))
-        button = nil; modifiers = []
+    public mutating func press(key code: UInt16) { if !keys.contains(code) { keys.append(code) } }
+    public mutating func release(key code: UInt16) { keys.removeAll { $0 == code } }
+
+    /// Everything that has to be released now — keys first, then modifiers, each in reverse order of pressing; the
+    /// record is cleared.
+    public mutating func drain() -> (button: MouseButton?, position: CGPoint, modifiers: [UInt16], keys: [UInt16]) {
+        let out = (button, position, Array(modifiers.reversed()), Array(keys.reversed()))
+        button = nil; modifiers = []; keys = []
         return out
     }
 }
 
 /// Converts a frame's presentation time (host clock) to wall-clock time.
 public enum FrameClock {
-    /// `presentation` and `hostNow` are seconds on the host clock. Unknown, future or implausibly old stamps fall
-    /// back to `now` (arrival time).
-    public static func wallTime(presentation: Double?, hostNow: Double, now: Date, maxAge: Double = 2) -> Date {
-        guard let presentation, presentation.isFinite, hostNow.isFinite else { return now }
+    /// `presentation` and `hostNow` are seconds on the host clock. A stamp that cannot be used (missing, not
+    /// finite, implausibly old, or further in the future than `futureSlack`) yields `.distantPast`: such a frame
+    /// never counts as newer than an action, so the fence falls back to a one-shot capture. A stamp slightly ahead
+    /// of the clock (the frame's display time) is clamped to `now`.
+    public static func wallTime(presentation: Double?, hostNow: Double, now: Date, maxAge: Double = 2,
+                                futureSlack: Double = 0.02) -> Date {
+        guard let presentation, presentation.isFinite, hostNow.isFinite else { return .distantPast }
         let age = hostNow - presentation
-        guard age >= 0, age <= maxAge else { return now }
-        return now.addingTimeInterval(-age)
+        guard age >= -futureSlack, age <= maxAge else { return .distantPast }
+        return now.addingTimeInterval(-max(0, age))
     }
+
+    /// A frame replaces the stored one only if it is not older (a late stream frame must not overwrite a newer
+    /// one-shot capture).
+    public static func shouldReplace(stored: Date, incoming: Date) -> Bool { incoming >= stored }
+}
+
+/// On-screen text for one-line output: every newline, line/paragraph separator and control character becomes a
+/// space, so a title can never start what reads as a new line.
+public func flattenedForDisplay(_ text: String) -> String {
+    let flat = String(String.UnicodeScalarView(text.unicodeScalars.map { scalar -> Unicode.Scalar in
+        CharacterSet.newlines.contains(scalar) || CharacterSet.controlCharacters.contains(scalar)
+            || scalar.value == 0x2028 || scalar.value == 0x2029 ? " " : scalar
+    }))
+    return flat.trimmingCharacters(in: .whitespaces)
 }
 
 extension CGRect {

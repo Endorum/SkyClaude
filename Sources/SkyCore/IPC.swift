@@ -6,6 +6,9 @@ import Foundation
 public enum SkyClaudeInfo {
     public static let version = "0.1.0"
     public static let bundleID = "app.skyclaude.SkyClaude"
+    /// Wire protocol generation. Raised when a request or response changes meaning; a CLI talks to an app of
+    /// another install only when this matches.
+    public static let protocolVersion = 2
 }
 
 // MARK: - Paths
@@ -149,6 +152,12 @@ public struct IPCResponse: Codable, Sendable {
     public var diagnostics: IPCDiagnostics?
     /// ping: which build of the app is answering (see `BuildInfo`); nil from apps older than the handshake.
     public var build: String?
+    /// ping: `SkyClaudeInfo.protocolVersion` of the app.
+    public var protocolVersion: Int?
+    /// ping: resolved path of the app's executable (which install is answering).
+    public var executable: String?
+    /// ping: the app is occupied even though no task runs (direct actions, an open launcher or prompt).
+    public var busy: Bool?
     // run
     public var taskId: String?
     public var result: TaskResult?
@@ -556,6 +565,20 @@ public final class IPCServer: @unchecked Sendable {
         thread.start()
     }
 
+    /// True while any client still waits for an answer or has unsent bytes queued.
+    public var hasPendingWork: Bool {
+        lock.lock(); let open = Array(connections.values); lock.unlock()
+        return open.contains { $0.hasWork }
+    }
+
+    /// Writes out what is queued on every connection (bounded by `timeout` overall). Call before `stop()` on the
+    /// way out of the process, so a waiting client gets its final response.
+    public func flush(timeout: Double = 0.3) {
+        lock.lock(); let open = Array(connections.values); lock.unlock()
+        let deadline = Date().addingTimeInterval(timeout)
+        for c in open { c.flush(timeout: max(0.01, deadline.timeIntervalSinceNow)) }
+    }
+
     public func stop() {
         lock.lock()
         let fd = listenFD
@@ -602,9 +625,11 @@ public final class IPCServer: @unchecked Sendable {
 
     /// Requests still being handled when the client goes away are cancelled, so a handler can tie work to its
     /// caller (`withTaskCancellationHandler`): a killed `skyclaude run` must not leave the agent running.
+    /// A client that only closed its sending side (`shutdown(SHUT_WR)`, `nc -U`) is still there and gets its answers.
     private func serve(_ connection: Connection) {
         let handler = self.handler
         defer { connection.cancelPending() }
+        defer { connection.waitWhileHalfOpen() }
         while let line = connection.readLine() {
             if line.isEmpty { continue }
             let request: IPCRequest
@@ -613,15 +638,16 @@ public final class IPCServer: @unchecked Sendable {
                 continue
             }
             let token = UUID()
-            let task = Task.detached {
-                var response = await handler(request) { event in
-                    if let data = try? IPCCodec.eventLine(requestID: request.id, event) { connection.write(data) }
+            connection.track(token) {
+                Task.detached {
+                    var response = await handler(request) { event in
+                        if let data = try? IPCCodec.eventLine(requestID: request.id, event) { connection.write(data) }
+                    }
+                    response.id = request.id
+                    connection.send(response)
+                    connection.finished(token)
                 }
-                response.id = request.id
-                connection.send(response)
-                connection.finished(token)
             }
-            connection.track(token, task)
         }
     }
 
@@ -700,12 +726,50 @@ public final class IPCServer: @unchecked Sendable {
             if let data = try? IPCCodec.line(fallback) { write(data) }
         }
 
-        func track(_ token: UUID, _ task: Task<Void, Never>) {
+        /// Starts the request's task and records it in one step: `finished` takes the same lock, so even a
+        /// handler that returns at once is removed after it was inserted (no stale entry).
+        func track(_ token: UUID, _ start: () -> Task<Void, Never>) {
             lock.lock()
+            let task = start()
             let gone = disconnected
             if !gone { pending[token] = task }
             lock.unlock()
             if gone { task.cancel() }
+        }
+
+        /// True while a request is being handled or bytes are waiting to be written.
+        var hasWork: Bool { lock.lock(); defer { lock.unlock() }; return !pending.isEmpty || backlog > 0 }
+
+        /// Blocks until everything queued so far has been written (or the timeout passes).
+        func flush(timeout: Double) {
+            let done = DispatchSemaphore(value: 0)
+            writer.async { done.signal() }
+            _ = done.wait(timeout: .now() + timeout)
+        }
+
+        /// After EOF on our reading side: returns at once when the peer is gone, else (the peer only stopped
+        /// sending) once its pending requests are answered or it disconnects for good.
+        func waitWhileHalfOpen() {
+            while true {
+                lock.lock(); let current = closed ? -1 : fd; let busy = !pending.isEmpty || backlog > 0; lock.unlock()
+                guard current >= 0, busy, !Connection.peerIsGone(current, wait: 0.1) else { return }
+            }
+        }
+
+        /// A stream socket whose peer has closed completely reports EOF on the write filter; a peer that only shut
+        /// down its sending side does not. Waits up to `wait` seconds for that to happen.
+        static func peerIsGone(_ fd: Int32, wait: Double) -> Bool {
+            let queue = kqueue()
+            guard queue >= 0 else { return true }
+            defer { Darwin.close(queue) }
+            var change = kevent(ident: UInt(fd), filter: Int16(EVFILT_WRITE), flags: UInt16(EV_ADD | EV_ONESHOT), fflags: 0, data: 0, udata: nil)
+            var event = kevent()
+            var zero = timespec(tv_sec: 0, tv_nsec: 0)
+            let n = kevent(queue, &change, 1, &event, 1, &zero)
+            if n < 0 { return true }
+            if n > 0, (event.flags & UInt16(EV_EOF)) != 0 || (event.flags & UInt16(EV_ERROR)) != 0 { return true }
+            usleep(useconds_t(max(0, wait) * 1_000_000))
+            return false
         }
 
         func finished(_ token: UUID) {

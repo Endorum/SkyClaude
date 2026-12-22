@@ -80,11 +80,11 @@ let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 
 Task {
-    let screen = ScreenPerceiver()
+    let screen = ScreenPerceiver(hiddenBundleIDs: SafetyPolicy.defaultForbidden)   // credential apps are never captured
     let monitor = PhysicalInputMonitor()
     _ = monitor.start()
     let actuator = MacActuator(perceiver: screen, activity: monitor)
-    actuator.speed = speed
+    actuator.speed = speed                    // delay multiplier, as in skyprobe (0.5 = twice as fast)
     do { try await screen.start() } catch { log("capture failed to start: \(error)"); exit(4) }
 
     let trace: TraceWriter? = traceDir.flatMap { try? TraceWriter(directory: URL(fileURLWithPath: $0)) }

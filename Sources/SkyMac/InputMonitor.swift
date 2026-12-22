@@ -46,6 +46,11 @@ public final class PhysicalInputMonitor: UserActivitySource, @unchecked Sendable
         return lastSyntheticPointer > lastPhysicalPointer
     }
 
+    /// Earlier physical input no longer counts (the user answered a prompt and has gone quiet).
+    public func forgetUserInput() {
+        lock.lock(); lastPhysical = 0; lock.unlock()
+    }
+
     public func noteSyntheticInput() {
         lock.lock(); lastSynthetic = ProcessInfo.processInfo.systemUptime; lock.unlock()
     }

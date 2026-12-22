@@ -106,8 +106,12 @@ final class AXReader: @unchecked Sendable {
 
     private let lock = Gate()
     private var handles: [Int: AXUIElement] = [:]
+    private var handlesPID: pid_t = 0
+    private var handlesApp = ""
 
     func handle(_ id: Int) -> AXUIElement? { lock.lock(); defer { lock.unlock() }; return handles[id] }
+    /// The app the current id table was read from (pid 0 before the first snapshot).
+    var snapshotOwner: (pid: pid_t, name: String) { lock.lock(); defer { lock.unlock() }; return (handlesPID, handlesApp) }
 
     static let roleNames: [String: String] = [
         "AXButton": "button", "AXTextField": "textfield", "AXTextArea": "textarea", "AXCheckBox": "checkbox",
@@ -170,7 +174,7 @@ final class AXReader: @unchecked Sendable {
 
     private static func clean(_ s: String?, _ limit: Int) -> String {
         guard let s else { return "" }
-        let flat = s.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces)
+        let flat = flattenedForDisplay(s)
         return flat.count > limit ? String(flat.prefix(limit - 1)) + "…" : flat
     }
 
@@ -276,7 +280,7 @@ final class AXReader: @unchecked Sendable {
     func snapshot() -> Snapshot {
         var snap = Snapshot()
         guard let running = frontmostApplication() else { return snap }
-        snap.appName = running.localizedName ?? ""
+        snap.appName = flattenedForDisplay(running.localizedName ?? "")
         snap.bundleID = running.bundleIdentifier ?? ""
         snap.pid = running.processIdentifier
         let app = AXUIElementCreateApplication(running.processIdentifier)
@@ -290,7 +294,7 @@ final class AXReader: @unchecked Sendable {
             ?? axElement(axAttr(app, kAXMainWindowAttribute))
             ?? axElements(axAttr(app, kAXWindowsAttribute)).first
         if let window {
-            snap.windowTitle = axString(axAttr(window, kAXTitleAttribute)) ?? ""
+            snap.windowTitle = flattenedForDisplay(axString(axAttr(window, kAXTitleAttribute)) ?? "")
             let clip = (axFrame(window) ?? w.screen).intersection(w.screen)
             if !clip.isNull { walk(window, depth: 0, clip: clip, sink: nil, inRow: false, w) }
         }
@@ -351,7 +355,7 @@ final class AXReader: @unchecked Sendable {
             if r.secure && r.focused { snap.focusedSecure = true }
         }
         snap.truncated = w.truncated
-        lock.lock(); handles = map; lock.unlock()
+        lock.lock(); handles = map; handlesPID = snap.pid; handlesApp = snap.appName; lock.unlock()
         return snap
     }
 }

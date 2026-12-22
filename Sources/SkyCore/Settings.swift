@@ -4,7 +4,11 @@ public enum ConfirmMode: String, Codable, Sendable, CaseIterable { case strict, 
 
 public enum ActionSpeed: String, Codable, Sendable, CaseIterable {
     case deliberate, balanced, fast
-    /// Multiplier handed to the actuator (pointer travel and typing cadence).
+    /// Factor by which the actuator's delays (pointer travel time, typing cadence) are multiplied: the inverse of
+    /// `factor`, so Fast really is faster than Balanced, and Deliberate slower.
+    public var delayScale: Double { 1 / factor }
+
+    /// How fast things move relative to Balanced (2 = twice as fast). Rate, not delay.
     public var factor: Double {
         switch self {
         case .deliberate: return 0.5

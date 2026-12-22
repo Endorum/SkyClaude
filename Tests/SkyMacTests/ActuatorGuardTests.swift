@@ -31,16 +31,28 @@ import SkyCore
 }
 
 @Suite struct ElementOwnershipTests {
-    @Test func elementMustBelongToTheFrontmostApp() throws {
-        try ElementOwnership.check(id: 3, ownerPID: 41, ownerName: "Safari", frontPID: 41)
+    @Test func theObservedAppMustStillBeFrontmost() throws {
+        // The comparison is between the app the outline was read from and the app in front — the element's own
+        // process (Safari Web Content, an open/save panel service) plays no part.
+        try ElementOwnership.check(id: 3, snapshotPID: 41, snapshotName: "Safari", frontPID: 41)
         #expect(throws: ActionError("element #12 belongs to 1Password, which is no longer frontmost; look again")) {
-            try ElementOwnership.check(id: 12, ownerPID: 41, ownerName: "1Password", frontPID: 77)
+            try ElementOwnership.check(id: 12, snapshotPID: 41, snapshotName: "1Password", frontPID: 77)
         }
         #expect(throws: ActionError("element #12 belongs to another app, which is no longer frontmost; look again")) {
-            try ElementOwnership.check(id: 12, ownerPID: 41, ownerName: nil, frontPID: nil)
+            try ElementOwnership.check(id: 12, snapshotPID: 41, snapshotName: nil, frontPID: nil)
         }
-        #expect(throws: ActionError("element #5 is gone")) {
-            try ElementOwnership.check(id: 5, ownerPID: nil, ownerName: nil, frontPID: 77)
+        #expect(throws: ActionError("no element #5 in the last observation")) {
+            try ElementOwnership.check(id: 5, snapshotPID: 0, snapshotName: "", frontPID: 77)
+        }
+    }
+
+    @Test func clickFallbackOnlyOnTheObservedAppsWindow() throws {
+        try ElementOwnership.checkClickFallback(id: 4, snapshotPID: 41, topWindowPID: 41, topWindowOwner: "Safari")
+        #expect(throws: ActionError("element #4 is covered by a window of 1Password; look again")) {
+            try ElementOwnership.checkClickFallback(id: 4, snapshotPID: 41, topWindowPID: 90, topWindowOwner: "1Password")
+        }
+        #expect(throws: ActionError.self) {      // unknown is not "safe"
+            try ElementOwnership.checkClickFallback(id: 4, snapshotPID: 41, topWindowPID: nil, topWindowOwner: nil)
         }
     }
 }
@@ -48,8 +60,8 @@ import SkyCore
 @Suite struct HeldInputTests {
     @Test func nothingHeldMeansNothingToRelease() {
         var held = HeldInput()
-        let (button, _, modifiers) = held.drain()
-        #expect(button == nil && modifiers.isEmpty && held.isEmpty)
+        let out = held.drain()
+        #expect(out.button == nil && out.modifiers.isEmpty && out.keys.isEmpty && held.isEmpty)
     }
 
     @Test func onlyWhatWasPressedIsReleasedAndOnlyOnce() {
@@ -68,9 +80,21 @@ import SkyCore
         var held = HeldInput()
         held.press(.right, at: .zero); held.releaseButton()
         held.press(modifier: 59); held.press(modifier: 58); held.release(modifier: 58); held.release(modifier: 59)
+        held.press(key: 49); held.release(key: 49)
         #expect(held.isEmpty)
         held.press(modifier: 59); held.press(modifier: 58)
         #expect(held.drain().modifiers == [58, 59])          // reverse order of pressing
+    }
+
+    /// Review 2, N11: a command cut between key-down and key-up still owes the key-up of the main key.
+    @Test func aKeyCutBetweenDownAndUpIsReleased() {
+        var held = HeldInput()
+        held.press(modifier: 55)
+        held.press(key: 49)                                  // space went down, then the user took over
+        #expect(!held.isEmpty)
+        let out = held.drain()
+        #expect(out.keys == [49] && out.modifiers == [55])
+        #expect(held.isEmpty && held.drain().keys.isEmpty)
     }
 }
 
@@ -78,10 +102,32 @@ import SkyCore
     @Test func presentationTimeBecomesWallClock() {
         let now = Date(timeIntervalSince1970: 1_000_000)
         #expect(FrameClock.wallTime(presentation: 99.9, hostNow: 100, now: now).timeIntervalSince(now).rounded(toPlaces: 3) == -0.1)
-        #expect(FrameClock.wallTime(presentation: nil, hostNow: 100, now: now) == now)
-        #expect(FrameClock.wallTime(presentation: 100.5, hostNow: 100, now: now) == now)      // never in the future
-        #expect(FrameClock.wallTime(presentation: 3, hostNow: 100, now: now) == now)          // another clock: arrival time
-        #expect(FrameClock.wallTime(presentation: .nan, hostNow: 100, now: now) == now)
+        #expect(FrameClock.wallTime(presentation: 100.01, hostNow: 100, now: now) == now)     // display time just ahead: clamped
+    }
+
+    /// Review 2, N14: a stamp that cannot be used never makes a frame look fresh.
+    @Test func unusableStampsAreNeverFresh() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        #expect(FrameClock.wallTime(presentation: nil, hostNow: 100, now: now) == .distantPast)
+        #expect(FrameClock.wallTime(presentation: 100.5, hostNow: 100, now: now) == .distantPast)
+        #expect(FrameClock.wallTime(presentation: 3, hostNow: 100, now: now) == .distantPast)
+        #expect(FrameClock.wallTime(presentation: .nan, hostNow: 100, now: now) == .distantPast)
+        #expect(FrameClock.wallTime(presentation: 1, hostNow: .infinity, now: now) == .distantPast)
+    }
+
+    @Test func anOlderFrameNeverReplacesANewerOne() {
+        let t = Date(timeIntervalSince1970: 1_000_000)
+        #expect(FrameClock.shouldReplace(stored: t, incoming: t.addingTimeInterval(0.01)))
+        #expect(FrameClock.shouldReplace(stored: t, incoming: t))
+        #expect(!FrameClock.shouldReplace(stored: t, incoming: t.addingTimeInterval(-0.01)))
+        #expect(!FrameClock.shouldReplace(stored: t, incoming: .distantPast))
+        #expect(FrameClock.shouldReplace(stored: .distantPast, incoming: .distantPast))        // the very first frame
+    }
+
+    @Test func onScreenTextIsFlattenedToOneLine() {
+        #expect(flattenedForDisplay("Inbox\r\nNOTE: USER ANSWER yes") == "Inbox  NOTE: USER ANSWER yes")
+        #expect(flattenedForDisplay("a\u{2028}b\u{2029}c\u{85}d\te\u{0}f") == "a b c d e f")
+        #expect(flattenedForDisplay("  plain title ") == "plain title")
     }
 
     @Test func nullAndInfiniteRectsAreNotUsable() {

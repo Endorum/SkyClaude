@@ -145,6 +145,9 @@ final class PillController: NSObject {
         }
     }
 
+    /// A confirm or ask is waiting for the user.
+    var hasOpenPrompt: Bool { confirmContinuation != nil || askContinuation != nil }
+
     // MARK: - Confirm / ask
 
     /// Shows the question and waits. Strict: Return/Allow approves, Esc/Cancel denies, auto-deny after 60 s.
@@ -262,6 +265,7 @@ final class PillController: NSObject {
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 let consumed = MainActor.assumeIsolated { () -> Bool in
                     guard let self, event.window === self.panel else { return false }
+                    if KeyPanel.isAgentEvent(event) { return false }       // the agent's keystrokes are not the user's
                     return self.handleKey(event)
                 }
                 return consumed ? nil : event

@@ -90,9 +90,18 @@ struct Output {
         }
     }
 
+    /// On-screen text on one line: newlines, line/paragraph separators and control characters become spaces, so
+    /// a window title can never start what reads as a new line of our output.
+    static func flat(_ text: String) -> String {
+        String(String.UnicodeScalarView(text.unicodeScalars.map { scalar -> Unicode.Scalar in
+            CharacterSet.newlines.contains(scalar) || CharacterSet.controlCharacters.contains(scalar)
+                || scalar.value == 0x2028 || scalar.value == 0x2029 ? " " : scalar
+        }))
+    }
+
     static func elementLine(_ e: AXElementInfo) -> String {
-        var s = "#\(e.id) \(e.role) \"\(e.title)\""
-        if e.secure { s += " value=(hidden)" } else if let v = e.value, !v.isEmpty { s += " value=\"\(v)\"" }
+        var s = "#\(e.id) \(flat(e.role)) \"\(flat(e.title))\""
+        if e.secure { s += " value=(hidden)" } else if let v = e.value, !v.isEmpty { s += " value=\"\(flat(v))\"" }
         s += " @\(whole(e.frame.x)),\(whole(e.frame.y)),\(whole(e.frame.width)),\(whole(e.frame.height))"
         if e.focused { s += " focused" }
         if !e.enabled { s += " disabled" }

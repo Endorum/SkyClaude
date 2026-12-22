@@ -199,7 +199,9 @@ func cmdScreenshot() async -> Int32 {
     guard let path = args.first else { err("usage: skyprobe screenshot out.jpg"); return 2 }
     do {
         let t0 = now()
-        let frame = try await ScreenPerceiver().screenshot()
+        // --hide BUNDLE_ID[,…]: leave those apps' windows out of the capture (what the app does for credential managers).
+        let hidden = Set((takeOption("--hide") ?? "").split(separator: ",").map(String.init))
+        let frame = try await ScreenPerceiver(hiddenBundleIDs: hidden).screenshot()
         try frame.jpeg.write(to: URL(fileURLWithPath: path))
         out(jsonString(["width": frame.width, "height": frame.height, "bytes": frame.jpeg.count, "ms": ms(now() - t0)]))
         return 0
@@ -298,6 +300,7 @@ func cmdFPS() async -> Int32 {
         "fps": (fps * 10).rounded() / 10, "streamStartMs": startMs, "wiggle": wiggle,
         "observeMs": ["frame": ms(frame / d / 1000), "jpeg": ms(jpeg / d / 1000), "ax": ms(ax / d / 1000), "total": ms(total / d)],
         "jpegBytes": bytes, "elements": elements, "frameLatencyMs": ms(latency),
+        "frameStamps": ["usable": perceiver.frameStampCounts.usable, "unusable": perceiver.frameStampCounts.unusable],
     ]))
     perceiver.stop()
     return 0

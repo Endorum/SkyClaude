@@ -477,7 +477,7 @@ final class WhisperServer: @unchecked Sendable {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         // $0 = server binary, "$@" = its arguments. `read` returns when our end of the pipe closes (we stop or die).
-        process.arguments = ["-c", #""$0" "$@" </dev/null >/dev/null 2>&1 & c=$!; trap 'kill $c 2>/dev/null; exit 0' TERM INT; read _; kill $c 2>/dev/null; wait $c 2>/dev/null"#,
+        process.arguments = ["-c", #""$0" "$@" </dev/null >/dev/null 2>&1 & c=$!; stop() { kill $c 2>/dev/null; sleep 0.3; kill -9 $c 2>/dev/null; }; trap 'stop; exit 0' TERM INT HUP; read _; stop; wait $c 2>/dev/null"#,
                              binary] + serverArgs
         let lifeline = Pipe()
         process.standardInput = lifeline

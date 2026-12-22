@@ -21,7 +21,9 @@ final class HotkeyRegistry {
 /// The real desktop: ScreenCaptureKit + Accessibility perception, CGEvent input, Carbon hotkeys.
 final class MacPlatform: PlatformServices, @unchecked Sendable {
     let name = "mac"
-    private let screen = ScreenPerceiver()
+    /// Windows of credential managers are left out of every capture, frontmost or not.
+    private let screen = ScreenPerceiver(hiddenBundleIDs: SafetyPolicy.defaultForbidden)
+    private var rate = 1.0
     private let monitor = PhysicalInputMonitor()
     private let mac: MacActuator
     private let hotkeys = HotkeyRegistry()
@@ -32,9 +34,10 @@ final class MacPlatform: PlatformServices, @unchecked Sendable {
     var perceiver: Perceiver { guarded }
     var actuator: Actuator { mac }
     var activity: UserActivitySource? { monitor }
+    /// A rate (2 = twice as fast). The actuator scales its delays, so it gets the inverse.
     var speed: Double {
-        get { mac.speed }
-        set { mac.speed = newValue }
+        get { rate }
+        set { rate = max(0.1, newValue); mac.speed = 1 / rate }
     }
     /// Arrives on the event-tap thread.
     var onDoubleEscape: (() -> Void)? {

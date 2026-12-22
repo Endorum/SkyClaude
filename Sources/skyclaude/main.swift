@@ -43,7 +43,7 @@ func ensureApp() {
 /// app notices the closed connection and stops as well.)
 func stopOnSignals() -> [DispatchSourceSignal] {
     [SIGINT, SIGTERM, SIGHUP].map { number in
-        signal(number, SIG_IGN)
+        Signals.handleWithoutIgnoring(number)
         let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
         source.setEventHandler {
             _ = try? IPCClient.call(path: socketPath, IPCRequest(op: .stop), timeout: 5)
@@ -160,8 +160,8 @@ case .observe(let imagePath, let json):
     let response = call(IPCRequest(op: .observe, imagePath: absolute))
     guard let o = response.observation else { fail("the app sent no observation") }
     if json { out.json(o) } else {
-        out.write("SCREEN: \(Output.whole(o.screen.x))x\(Output.whole(o.screen.y)). Frontmost app: \(o.app.isEmpty ? "unknown" : o.app) (\(o.bundleID))"
-                  + (o.window.isEmpty ? "" : " — window \"\(o.window)\"") + ". Pointer at \(Output.whole(o.cursor.x)),\(Output.whole(o.cursor.y))."
+        out.write("SCREEN: \(Output.whole(o.screen.x))x\(Output.whole(o.screen.y)). Frontmost app: \(o.app.isEmpty ? "unknown" : Output.flat(o.app)) (\(Output.flat(o.bundleID)))"
+                  + (o.window.isEmpty ? "" : " — window \"\(Output.flat(o.window))\"") + ". Pointer at \(Output.whole(o.cursor.x)),\(Output.whole(o.cursor.y))."
                   + (o.secureInput ? " A password field has keyboard focus." : ""))
         if let path = o.imagePath { out.write("IMAGE: \(path)") }
         if o.elements.isEmpty { out.write("ELEMENTS: none available; go by the screenshot.") }

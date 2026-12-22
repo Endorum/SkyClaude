@@ -14,7 +14,7 @@ protocol PlatformServices: AnyObject, Sendable {
     var perceiver: Perceiver { get }
     var actuator: Actuator { get }
     var activity: UserActivitySource? { get }
-    /// Pointer travel / typing speed multiplier (1 = balanced).
+    /// How fast the agent moves and types relative to Balanced (`ActionSpeed.factor`; 2 = twice as fast).
     var speed: Double { get set }
     func liveState() -> LiveState
     /// Registers a global hotkey such as "ctrl+opt+space". False when the combo is invalid or taken.
@@ -26,7 +26,8 @@ protocol PlatformServices: AnyObject, Sendable {
     /// Our windows changed: make sure the perceiver keeps them out of captured frames.
     func refreshWindowExclusion() async
     func permissions() -> PermissionState
-    /// Live hit-test: what is under this screen point right now, whichever app owns it. nil = unknown.
+    /// Live hit-test: what is under this screen point right now, whichever app owns it. nil = UNKNOWN (nothing
+    /// answered in time) — never "nothing there"; a caller must not treat nil as safe.
     func hitTest(_ point: Point) -> HitInfo?
     /// True while the pointer is where synthetic input left it rather than where the human moved it.
     var pointerPlacedByAgent: Bool { get }

@@ -157,18 +157,18 @@ final class KeyPanel: NSPanel {
     override var canBecomeKey: Bool { allowsKey }
     override var canBecomeMain: Bool { false }
 
-    /// Our panels belong to the human. A click, drag or scroll synthesized by our own actuator (it carries our
-    /// event tag) is aimed at what the model saw in the frame — from which our windows are excluded — and must not
-    /// press Stop or type into the launcher.
+    /// Our panels belong to the human. A click, drag, scroll or key press synthesized by our own actuator (it
+    /// carries our event tag) is aimed at what the model saw in the frame — from which our windows are excluded —
+    /// and must not press Stop (Return/Space while the pill has the keyboard) or type into the launcher.
     override func sendEvent(_ event: NSEvent) {
-        if KeyPanel.isAgentPointerEvent(event) { return }
+        if KeyPanel.isAgentEvent(event) { return }
         super.sendEvent(event)
     }
 
-    static func isAgentPointerEvent(_ event: NSEvent) -> Bool {
+    static func isAgentEvent(_ event: NSEvent) -> Bool {
         switch event.type {
         case .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp,
-             .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel:
+             .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel, .keyDown, .keyUp, .flagsChanged:
             return event.cgEvent?.getIntegerValueField(.eventSourceUserData) == skySyntheticEventTag
         default:
             return false

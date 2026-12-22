@@ -48,14 +48,15 @@ public final class MacActuator: Actuator, @unchecked Sendable {
     /// human is holding stays down. Synchronous, so it can run on the way out of the process.
     public func releaseHeldInput() {
         lock.lock()
-        let (button, at, modifiers) = held.drain()
+        let (button, at, modifiers, keys) = held.drain()
         lock.unlock()
         if let button {
             let cursor = CGEvent(source: nil)?.location ?? at
             if button == .left { postMouse(.leftMouseUp, cursor, .left, clickState: 1) }
             else { postMouse(.rightMouseUp, cursor, .right, clickState: 1) }
         }
-        for code in modifiers {
+        // A command cut between key-down and key-up (the user took over mid-type) still owes the key-up.
+        for code in keys + modifiers {
             if let e = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false) {
                 e.flags = []
                 post(e)
@@ -135,10 +136,13 @@ public final class MacActuator: Actuator, @unchecked Sendable {
         if let activity {
             lock.lock(); let started = commandStart; lock.unlock()
             if activity.secondsSinceUserInput() < ProcessInfo.processInfo.systemUptime - started {
-                throw ActionError("the user took control")
+                throw ActionError(MacActuator.userTookControl)
             }
         }
     }
+
+    /// Exact text of the error raised when the human's input interrupts a command; the agent loop recognises it.
+    public static let userTookControl = "the user took control"
 
     private func post(_ event: CGEvent) {
         activity?.noteSyntheticInput()
@@ -244,6 +248,15 @@ public final class MacActuator: Actuator, @unchecked Sendable {
             e.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: utf16)
         }
         post(e)
+        trackKey(code, down: down)
+    }
+
+    /// Records non-modifier keys between key-down and key-up (modifiers are tracked by `key`, in pressing order).
+    private func trackKey(_ code: CGKeyCode, down: Bool) {
+        guard !MacActuator.modifierKeys.values.contains(where: { $0.0 == code }) else { return }
+        lock.lock()
+        if down { held.press(key: code) } else { held.release(key: code) }
+        lock.unlock()
     }
 
     private func type(_ text: String) async throws {
@@ -259,6 +272,7 @@ public final class MacActuator: Actuator, @unchecked Sendable {
                 e.flags = []   // never inherit (possibly stuck) modifiers while typing text
                 e.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: utf16)
                 post(e)
+                trackKey(0, down: down)
                 try await pause(0.002)
             }
             chunk = ""; units = 0
@@ -353,12 +367,10 @@ public final class MacActuator: Actuator, @unchecked Sendable {
 
     private func element(_ id: Int) throws -> AXUIElement {
         guard let el = perceiver.axHandle(id) else { throw ActionError("no element #\(id) in the last observation") }
-        // Accessibility actions reach background apps too: the element must belong to the app in front NOW, not
-        // to whatever was in front when the outline was read.
-        var pid: pid_t = 0
-        let owner: pid_t? = AXUIElementGetPid(el, &pid) == .success ? pid : nil
-        try ElementOwnership.check(id: id, ownerPID: owner,
-                                   ownerName: owner.flatMap { NSRunningApplication(processIdentifier: $0)?.localizedName },
+        // Accessibility actions reach background apps too: the app the outline was read from must be the app in
+        // front NOW. (Not the element's own pid — web content and open/save panels live in helper processes.)
+        let owner = perceiver.axSnapshotOwner
+        try ElementOwnership.check(id: id, snapshotPID: owner.pid, snapshotName: owner.name,
                                    frontPID: frontmostApplication()?.processIdentifier)
         return el
     }
@@ -369,6 +381,17 @@ public final class MacActuator: Actuator, @unchecked Sendable {
         let visible = f.intersection(screen)
         guard !visible.isNull, visible.width >= 1 else { throw ActionError("element #\(id) is outside the screen") }
         return CGPoint(x: visible.midX.rounded(), y: visible.midY.rounded())
+    }
+
+    /// Where to click when the accessibility action is not supported — only if the window on top at that point
+    /// belongs to the observed app. A floating window of another app (a password manager's quick-access panel)
+    /// over that spot must not receive the click; the safety check never saw this point.
+    private func clickFallbackPoint(of el: AXUIElement, id: Int) throws -> CGPoint {
+        let p = try centre(of: el, id: id)
+        let top = ScreenPerceiver.topWindowOwner(at: p)
+        try ElementOwnership.checkClickFallback(id: id, snapshotPID: perceiver.axSnapshotOwner.pid,
+                                                topWindowPID: top?.pid, topWindowOwner: top?.name)
+        return p
     }
 
     private func press(_ id: Int) async throws {
@@ -387,7 +410,7 @@ public final class MacActuator: Actuator, @unchecked Sendable {
             throw ActionError("element #\(id) is gone")
         default:
             // AXPress unsupported (rows, static text, custom views): click the centre instead.
-            try await click(try centre(of: el, id: id), button: .left, count: 1)
+            try await click(try clickFallbackPoint(of: el, id: id), button: .left, count: 1)
         }
     }
 
@@ -426,7 +449,7 @@ public final class MacActuator: Actuator, @unchecked Sendable {
             try await pause(0.03, floor: 0.01)
             if axBool(axAttr(el, kAXFocusedAttribute)) == true { return }
         }
-        try await click(try centre(of: el, id: id), button: .left, count: 1)
+        try await click(try clickFallbackPoint(of: el, id: id), button: .left, count: 1)
     }
 
     // MARK: launch helpers

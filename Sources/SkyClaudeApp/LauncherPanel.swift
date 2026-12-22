@@ -461,6 +461,7 @@ final class LauncherController: NSObject, NSWindowDelegate {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
             let consumed = MainActor.assumeIsolated { () -> Bool in
                 guard let self, event.window === self.panel else { return false }
+                if KeyPanel.isAgentEvent(event) { return false }
                 if event.type == .flagsChanged { self.handleFlags(event); return false }
                 return self.handleKey(event)
             }

@@ -9,6 +9,9 @@ extension AppController {
         case .ping:
             response.version = Self.version
             response.build = buildStamp
+            response.protocolVersion = SkyClaudeInfo.protocolVersion
+            response.executable = executablePath
+            response.busy = isBusy || directActionRunning || launcher.isShown || pill.hasOpenPrompt
             response.pid = getpid()
             response.phase = phase
             response.diagnostics = diagnostics()
@@ -90,7 +93,11 @@ extension AppController {
             let batch = Task { await self.runDirect(lines: lines, protected: protected) }
             directTask = batch
             // Esc Esc, the stop hotkey and `skyclaude stop` cancel `batch`; so does the caller going away.
-            response.outcomes = await withTaskCancellationHandler { await batch.value } onCancel: { batch.cancel() }
+            // A caller that goes away also takes its open confirm prompt with it, so the app is free at once.
+            response.outcomes = await withTaskCancellationHandler { await batch.value } onCancel: {
+                batch.cancel()
+                Task { @MainActor [weak self] in self?.cancelDirectActions(batch, reason: "client disconnected") }
+            }
             directTask = nil
             setStopHotkeyForDirectActions(active: false)
             directActionRunning = false
@@ -112,7 +119,19 @@ extension AppController {
         var confirmed = false
         var failed = false
         var observation: Observation?
-        let started = ProcessInfo.processInfo.systemUptime
+        var started = ProcessInfo.processInfo.systemUptime
+        /// The user answered our prompt with a key or click: that is not a takeover. Let the gesture finish (input
+        /// quiet for 0.3 s, at most 1.5 s), then count only input from here on.
+        func afterPrompt() async {
+            if let activity = platform.activity {
+                let deadline = Date().addingTimeInterval(1.5)
+                while !Task.isCancelled, Date() < deadline, activity.secondsSinceUserInput() < 0.3 {
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                }
+                activity.forgetUserInput()
+            }
+            started = ProcessInfo.processInfo.systemUptime
+        }
         /// Why the rest of the batch is not executed (stop request or the human taking over), nil while running.
         func interruption() -> String? {
             if Task.isCancelled { return "stopped" }
@@ -156,7 +175,9 @@ extension AppController {
             case .say(let text):
                 pill.say(text)
             case .confirm(let question):
-                if await confirm(question) { confirmed = true; outcome = "ok: approved by the user" }
+                let approved = await confirm(question)
+                await afterPrompt()
+                if approved { confirmed = true; outcome = "ok: approved by the user" }
                 else { outcome = "error: denied by the user"; failed = true }
             case .ask, .look, .done, .fail:
                 outcome = "error: not available in act; use `skyclaude run` for conversations"; failed = true
@@ -177,7 +198,9 @@ extension AppController {
                     case .deny(let reason):
                         outcome = "error: refused — \(reason)"; allowed = false
                     case .needsConfirm(let question):
-                        if await confirm(question) { confirmed = true } else { outcome = "error: the user did not approve this step"; allowed = false }
+                        let approved = await confirm(question)
+                        await afterPrompt()
+                        if approved { confirmed = true } else { outcome = "error: the user did not approve this step"; allowed = false }
                     }
                     if allowed {
                         let point: Point? = command.targetPoint ?? {
@@ -188,6 +211,7 @@ extension AppController {
                         }()
                         overlay.agentWillAct(command, at: point, speed: settings.speed.factor)
                         platform.activity?.noteSyntheticInput()
+                        confirmed = false                    // an approval covers the next action only
                         try await platform.actuator.perform(command)
                         await perceiver.waitForSettle(quiet: 0.08, timeout: 0.35)
                     } else {

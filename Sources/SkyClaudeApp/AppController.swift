@@ -28,6 +28,8 @@ final class AppController: NSObject, NSApplicationDelegate, AgentUI {
     private var signalSources: [DispatchSourceSignal] = []
     /// Identifies this build to the CLI (see `BuildInfo`); read once at launch, so a rebuilt bundle is noticed.
     let buildStamp: String = BuildInfo.stamp(forAppBinary: Bundle.main.executablePath ?? CommandLine.arguments[0]) ?? "unknown"
+    /// Which install this is (the CLI only restarts an app that runs from its own bundle).
+    let executablePath: String = URL(fileURLWithPath: Bundle.main.executablePath ?? CommandLine.arguments[0]).resolvingSymlinksInPath().path
     private var stopHotkeyActive = false
     private var voice: VoiceService?
     private lazy var speaker = Speaker()
@@ -155,7 +157,7 @@ final class AppController: NSObject, NSApplicationDelegate, AgentUI {
     /// SIGTERM / SIGINT / SIGHUP end the app the same way as Quit: stop, release input, end children.
     func installSignalHandlers() {
         for number in [SIGTERM, SIGINT, SIGHUP] {
-            signal(number, SIG_IGN)
+            Signals.handleWithoutIgnoring(number)       // not SIG_IGN: children (claude, whisper-server) would inherit it
             let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
             source.setEventHandler { [weak self] in
                 MainActor.assumeIsolated { self?.requestQuit(reason: "signal \(number)") }
@@ -180,6 +182,12 @@ final class AppController: NSObject, NSApplicationDelegate, AgentUI {
             while current != nil || directTask != nil, Date() < deadline {
                 try? await Task.sleep(nanoseconds: 40_000_000)
             }
+            // The task has ended, but the handler of its waiting `run` still has to resume on this actor and
+            // queue the final response: let it, then make sure the bytes are out before the sockets close.
+            let drained = Date().addingTimeInterval(0.5)
+            while ipc?.hasPendingWork == true, Date() < drained {
+                try? await Task.sleep(nanoseconds: 20_000_000)
+            }
             shutDown()
             exit(0)
         }
@@ -197,6 +205,7 @@ final class AppController: NSObject, NSApplicationDelegate, AgentUI {
         if settings.speakReplies { speaker.stop() }
         pool.discard()
         ClaudeSession.terminateAll()           // `claude` children, including a pre-warmed one mid-startup
+        ipc?.flush(timeout: 0.3)               // a waiting client gets its final response
         ipc?.stop()
         Log.info("SkyClaude quitting")
         Log.shared.flush()
@@ -425,6 +434,14 @@ final class AppController: NSObject, NSApplicationDelegate, AgentUI {
     }
 
     func setStopHotkeyForDirectActions(active: Bool) { setStopHotkey(active: active) }
+
+    /// The caller of this `act` batch is gone: end the batch and take its confirm prompt off the screen.
+    func cancelDirectActions(_ batch: Task<[IPCActOutcome], Never>, reason: String) {
+        guard current == nil, directTask == batch else { return }
+        Log.info("direct actions cancelled (\(reason))")
+        batch.cancel()
+        pill.cancelPrompts()
+    }
 
     private func setPhase(_ phase: AgentPhase) {
         self.phase = phase

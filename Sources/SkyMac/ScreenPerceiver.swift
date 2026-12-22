@@ -53,6 +53,16 @@ public final class ScreenPerceiver: NSObject, Perceiver, SCStreamOutput, SCStrea
     private var _timings = ObserveTimings()
     private var _lastChange: ChangeInfo?
     private var _frameLatency = 0.0
+    private var usableStamps = 0, unusableStamps = 0
+    private var excludedPIDs = Set<pid_t>()
+    private var lastHiddenCheck = 0.0
+
+    /// Apps whose windows are never captured, whether frontmost or not (the caller passes its credential-manager
+    /// list; this class knows no policy).
+    public let hiddenBundleIDs: Set<String>
+
+    /// Stream frames with a usable / unusable presentation time so far (diagnostics).
+    public var frameStampCounts: (usable: Int, unusable: Int) { lock.lock(); defer { lock.unlock() }; return (usableStamps, unusableStamps) }
 
     /// Seconds between capture and arrival of the most recent frame (diagnostics).
     public var lastFrameLatency: Double { lock.lock(); defer { lock.unlock() }; return _frameLatency }
@@ -61,7 +71,10 @@ public final class ScreenPerceiver: NSObject, Perceiver, SCStreamOutput, SCStrea
     public struct ChangeInfo: Sendable { public var x: Double, y: Double; public var magnitude: Int }
     public var lastChange: ChangeInfo? { lock.lock(); defer { lock.unlock() }; return _lastChange }
 
-    public override init() { super.init() }
+    public init(hiddenBundleIDs: Set<String> = []) {
+        self.hiddenBundleIDs = hiddenBundleIDs
+        super.init()
+    }
 
     /// Number of complete frames received from the stream so far.
     public var frameCount: Int { lock.lock(); defer { lock.unlock() }; return frames }
@@ -112,19 +125,21 @@ public final class ScreenPerceiver: NSObject, Perceiver, SCStreamOutput, SCStrea
         return config
     }
 
-    private func makeFilter() async throws -> (SCContentFilter, Bool) {
+    private func makeFilter() async throws -> (SCContentFilter, Bool, Set<pid_t>) {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
         guard let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) ?? content.displays.first else {
             throw PerceiverError("no display available for capture")
         }
         let own = content.applications.filter { $0.processID == getpid() }
-        return (SCContentFilter(display: display, excludingApplications: own, exceptingWindows: []), !own.isEmpty)
+        let hidden = content.applications.filter { hiddenBundleIDs.contains($0.bundleIdentifier) }
+        return (SCContentFilter(display: display, excludingApplications: own + hidden, exceptingWindows: []), !own.isEmpty,
+                Set(hidden.map(\.processID)))
     }
 
     private func startStream() async throws {
-        let (filter, excludes) = try await makeFilter()
+        let (filter, excludes, hidden) = try await makeFilter()
         let config = makeConfiguration()
-        lock.lock(); self.filter = filter; excludesSelf = excludes
+        lock.lock(); self.filter = filter; excludesSelf = excludes; excludedPIDs = hidden
         lastExclusionCheck = ProcessInfo.processInfo.systemUptime; lock.unlock()
         do {
             let s = SCStream(filter: filter, configuration: config, delegate: self)
@@ -146,10 +161,10 @@ public final class ScreenPerceiver: NSObject, Perceiver, SCStreamOutput, SCStrea
 
     /// Re-reads the shareable content so that windows our process created after `start()` are excluded.
     public func refreshExclusion() async {
-        guard let (filter, excludes) = try? await makeFilter() else { return }
+        guard let (filter, excludes, hidden) = try? await makeFilter() else { return }
         lock.lock()
         let s = stream
-        self.filter = filter; excludesSelf = excludes
+        self.filter = filter; excludesSelf = excludes; excludedPIDs = hidden
         lastExclusionCheck = ProcessInfo.processInfo.systemUptime
         lock.unlock()
         try? await s?.updateContentFilter(filter)
@@ -169,7 +184,11 @@ public final class ScreenPerceiver: NSObject, Perceiver, SCStreamOutput, SCStrea
 
     private func captureOneShot() async throws {
         lock.lock(); var f = filter; lock.unlock()
-        if f == nil { f = try await makeFilter().0; lock.lock(); filter = f; lock.unlock() }
+        if f == nil {
+            let made = try await makeFilter()
+            f = made.0
+            lock.lock(); filter = f; excludedPIDs = made.2; lock.unlock()
+        }
         let requested = Date()          // the picture is taken after this moment
         let image = try await SCScreenshotManager.captureImage(contentFilter: f!, configuration: makeConfiguration())
         let fp = Fingerprint.compute(image)
@@ -190,6 +209,7 @@ public final class ScreenPerceiver: NSObject, Perceiver, SCStreamOutput, SCStrea
         let pts = sampleBuffer.presentationTimeStamp
         let captured = FrameClock.wallTime(presentation: pts.isValid ? pts.seconds : nil,
                                            hostNow: CMClockGetTime(CMClockGetHostTimeClock()).seconds, now: Date())
+        lock.lock(); if captured == .distantPast { unusableStamps += 1 } else { usableStamps += 1 }; lock.unlock()
         ingest(fingerprint: fp, buffer: buffer, image: nil, captured: captured)
     }
 
@@ -201,8 +221,11 @@ public final class ScreenPerceiver: NSObject, Perceiver, SCStreamOutput, SCStrea
 
     private func ingest(fingerprint fp: [UInt8], buffer: CVPixelBuffer?, image: CGImage?, captured: Date) {
         lock.lock(); defer { lock.unlock() }
-        latestBuffer = buffer; latestImage = image; latestTime = captured
-        _frameLatency = Date().timeIntervalSince(captured)
+        // A stream frame composed earlier can arrive after a one-shot capture: never let it replace the newer picture.
+        if FrameClock.shouldReplace(stored: latestTime, incoming: captured) {
+            latestBuffer = buffer; latestImage = image; latestTime = captured
+            _frameLatency = captured == .distantPast ? -1 : Date().timeIntervalSince(captured)
+        }
         if let ref = reference {
             let (diff, cell) = Fingerprint.maxDifference(ref, fp)
             if diff >= changeThreshold {
@@ -231,7 +254,10 @@ public final class ScreenPerceiver: NSObject, Perceiver, SCStreamOutput, SCStrea
             let needsCheck = !excludesSelf && t0 - lastExclusionCheck > 3
             if needsCheck { lastExclusionCheck = t0 }
             lock.unlock()
-            if !delivering { try await captureOneShot() }
+            // A hidden app that started (or opened its first window) since the filter was built must be excluded
+            // before this frame is taken.
+            let hiddenChanged = await excludeNewHiddenApps(now: t0)
+            if !delivering || hiddenChanged { try await captureOneShot() }
             if needsCheck { Task { await self.refreshExclusion() } }
             try await ensureFrameAfterLastAction()
             lock.lock()
@@ -260,6 +286,22 @@ public final class ScreenPerceiver: NSObject, Perceiver, SCStreamOutput, SCStrea
             appName: snap.appName, bundleID: snap.bundleID, windowTitle: snap.windowTitle, elements: snap.elements,
             secureInputActive: IsSecureEventInputEnabled() || snap.focusedSecure,
             cursor: Point(x: Double(cursor.x), y: Double(cursor.y)))
+    }
+
+    /// True when the capture filter was rebuilt because a hidden app is running that it did not cover yet.
+    private func excludeNewHiddenApps(now: Double) async -> Bool {
+        guard !hiddenBundleIDs.isEmpty else { return false }
+        let running = Set(NSWorkspace.shared.runningApplications
+            .filter { hiddenBundleIDs.contains($0.bundleIdentifier ?? "") }.map(\.processIdentifier))
+        lock.lock()
+        let before = excludedPIDs
+        let due = !running.isSubset(of: before) && now - lastHiddenCheck > 1
+        if due { lastHiddenCheck = now }
+        lock.unlock()
+        guard due else { return false }
+        await refreshExclusion()
+        lock.lock(); let after = excludedPIDs; lock.unlock()
+        return after != before
     }
 
     // MARK: frame fence
@@ -324,30 +366,47 @@ public final class ScreenPerceiver: NSObject, Perceiver, SCStreamOutput, SCStrea
 
     // MARK: live hit-test
 
-    /// What is under a screen point right now, whichever app it belongs to: owning process, and role/title of the
-    /// nearest control (button, link, menu item …) at or above the hit element. nil when nothing answers.
+    /// What is under a screen point right now, whichever app it belongs to: the owning app, and role/title of the
+    /// nearest control (button, link, menu item …) at or above the hit element.
+    ///
+    /// nil means UNKNOWN — nothing answered within the accessibility timeout, or the point is only covered by
+    /// windows that do not answer. It never means "nothing there"; callers must not read it as "safe".
+    /// Our own windows (pill, overlay) are skipped: the answer describes what is beneath them, and when that cannot
+    /// be determined the result is nil rather than a hit without role and title.
     public func elementInfo(at point: Point) -> (pid: pid_t, bundleID: String, role: String, title: String)? {
         guard point.x.isFinite, point.y.isFinite else { return nil }
         let x = Float(point.x), y = Float(point.y)
+        let windows = ScreenPerceiver.foreignWindows(at: CGPoint(x: point.x, y: point.y))
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, AXReader.messagingTimeout)
         var hit: AXUIElement?
         var pid: pid_t = 0
         if AXUIElementCopyElementAtPosition(system, x, y, &hit) == .success, let h = hit { AXUIElementGetPid(h, &pid) } else { hit = nil }
         if hit == nil || pid == getpid() {
-            // Our own pill and overlay let clicks through: ask the app that owns the topmost foreign window there.
-            guard let owner = ScreenPerceiver.topWindowOwner(at: CGPoint(x: point.x, y: point.y)) else { return nil }
-            pid = owner
-            let app = AXUIElementCreateApplication(owner)
-            AXUIElementSetMessagingTimeout(app, AXReader.messagingTimeout)
-            hit = nil
-            if AXUIElementCopyElementAtPosition(app, x, y, &hit) != .success { hit = nil }
+            // Ask the apps that own the windows at this point, front to back; the first one that answers is on top.
+            hit = nil; pid = 0
+            var asked = Set<pid_t>()
+            for window in windows where asked.insert(window.pid).inserted && asked.count <= 4 {
+                let app = AXUIElementCreateApplication(window.pid)
+                AXUIElementSetMessagingTimeout(app, AXReader.messagingTimeout)
+                var found: AXUIElement?
+                if AXUIElementCopyElementAtPosition(app, x, y, &found) == .success, let found {
+                    hit = found; pid = window.pid
+                    break
+                }
+            }
+            guard hit != nil else { return nil }
+        } else if let owner = windows.first, owner.pid != pid,
+                  NSRunningApplication(processIdentifier: pid)?.activationPolicy != .regular {
+            // The element is served by a helper process (web content, an open/save panel service): the app is the
+            // one that owns the window.
+            pid = owner.pid
         }
         guard pid != 0 else { return nil }
         let bundleID = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
         func title(of el: AXUIElement) -> String {
             for attr in [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXHelpAttribute] {
-                if let s = axString(axAttr(el, attr))?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { return String(s.prefix(120)) }
+                if let s = axString(axAttr(el, attr)).map(flattenedForDisplay), !s.isEmpty { return String(s.prefix(120)) }
             }
             return ""
         }
@@ -373,18 +432,25 @@ public final class ScreenPerceiver: NSObject, Perceiver, SCStreamOutput, SCStrea
     private static let controlRoles: Set<String> = ["AXButton", "AXLink", "AXMenuItem", "AXMenuBarItem", "AXPopUpButton",
                                                     "AXMenuButton", "AXCheckBox", "AXRadioButton", "AXTab"]
 
-    /// pid of the frontmost window of another process that contains the point (window list is front to back).
-    static func topWindowOwner(at point: CGPoint) -> pid_t? {
-        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
+    /// Owners of the visible windows of other processes that contain the point, front to back.
+    static func foreignWindows(at point: CGPoint) -> [(pid: pid_t, name: String)] {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return [] }
+        var out: [(pid: pid_t, name: String)] = []
         for info in list {
             guard let pid = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value, pid != getpid(),
                   let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
                   let bounds = CGRect(dictionaryRepresentation: boundsDict), bounds.contains(point),
                   ((info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1) > 0 else { continue }
-            return pid
+            out.append((pid, info[kCGWindowOwnerName as String] as? String ?? ""))
         }
-        return nil
+        return out
     }
+
+    /// Owner of the frontmost window of another process at the point; nil when there is none (unknown).
+    static func topWindowOwner(at point: CGPoint) -> (pid: pid_t, name: String)? { foreignWindows(at: point).first }
+
+    /// The app the element ids of the most recent `observe` were read from.
+    var axSnapshotOwner: (pid: pid_t, name: String) { ax.snapshotOwner }
 }
 
 // MARK: - Fingerprint

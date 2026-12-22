@@ -6,3 +6,4 @@ build/
 tests/e2e/out/
 .worktrees/
 Tests/voice/out/
+__pycache__/

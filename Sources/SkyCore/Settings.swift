@@ -21,7 +21,7 @@ public enum ActionSpeed: String, Codable, Sendable, CaseIterable {
 /// User settings, stored as JSON in `<data dir>/config.json`. Unknown keys are ignored and a key with an
 /// unusable value falls back to its default, so a hand-edited file never prevents the app from starting.
 public struct AppSettings: Codable, Equatable, Sendable {
-    public var hotkey: String = "ctrl+opt+space"
+    public var hotkey: String = "ctrl+space"
     public var stopHotkey: String = "ctrl+opt+."
     public var defaultMode: TaskMode = .doIt
     public var defaultModel: String = "haiku"

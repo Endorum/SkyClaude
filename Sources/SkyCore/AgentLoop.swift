@@ -508,8 +508,10 @@ func withStallWatchdog(_ base: AsyncThrowingStream<BrainEvent, Error>, firstTime
                 let (idle, seen) = lastEvent.idle()
                 let limit = seen ? gapTimeout : firstTimeout
                 if idle > limit {
-                    reader.cancel()
+                    // Finish first: cancelling the reader makes it finish the stream too, and its
+                    // CancellationError must not win the race against the real reason.
                     continuation.finish(throwing: BrainError("no response from Claude for \(Int(limit)) s"))
+                    reader.cancel()
                     return
                 }
             }

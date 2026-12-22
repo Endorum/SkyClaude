@@ -15,7 +15,8 @@ skyclaude doctor              # permissions, Claude login, hotkey
 skyclaude run "Open TextEdit and write a haiku about parachutes"
 ```
 
-- **Hotkey:** `ctrl+opt+space` opens the launcher (Skydive keeps `ctrl+space`). Tab switches Do it / Guide,
+- **Hotkey:** `ctrl+space` opens the launcher (the same key Skydive uses — turn Skydive off, or change `hotkey` in
+  `~/Library/Application Support/SkyClaude/config.json`). Tab switches Do it / Guide,
   `⌘M` cycles the model (Schnell = Haiku, Ausgewogen = Sonnet, Gründlich = Opus), Return starts.
 - **Stop:** move the mouse or type to take over (the agent pauses and re-checks the screen), `Esc Esc` or
   `ctrl+opt+.` or the Stop button ends the task.

@@ -117,10 +117,10 @@ private func parse(_ args: String...) throws -> CLICommand { try CLIParser.parse
         let url = tempFile(); defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         let (s, outcome) = AppSettings.load(from: url)
         #expect(outcome == .created && s == AppSettings())
-        #expect(s.hotkey == "ctrl+opt+space" && s.stopHotkey == "ctrl+opt+." && s.defaultMode == .doIt && s.defaultModel == "haiku")
+        #expect(s.hotkey == "ctrl+space" && s.stopHotkey == "ctrl+opt+." && s.defaultMode == .doIt && s.defaultModel == "haiku")
         #expect(s.confirmMode == .strict && s.countdownSeconds == 4 && s.speed == .balanced && s.showEdgeGlow && !s.speakReplies)
         let obj = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]
-        #expect(obj?["hotkey"] as? String == "ctrl+opt+space" && obj?["speakReplies"] as? Bool == false)
+        #expect(obj?["hotkey"] as? String == "ctrl+space" && obj?["speakReplies"] as? Bool == false)
     }
 
     @Test func saveAndLoadRoundTrip() throws {
@@ -143,7 +143,7 @@ private func parse(_ args: String...) throws -> CLICommand { try CLIParser.parse
         let (s, outcome) = AppSettings.load(from: url)
         #expect(outcome == .loaded)
         #expect(s.defaultModel == "sonnet" && s.confirmMode == .countdown && s.defaultMode == .guide)   // good keys kept
-        #expect(s.speed == .balanced && s.countdownSeconds == 4 && s.hotkey == "ctrl+opt+space" && s.showEdgeGlow) // bad ones defaulted
+        #expect(s.speed == .balanced && s.countdownSeconds == 4 && s.hotkey == "ctrl+space" && s.showEdgeGlow) // bad ones defaulted
     }
 
     @Test func countdownIsClamped() throws {

@@ -155,3 +155,4 @@ Decisions that differ from or add to the text above, each backed by a measuremen
   (microphone) instead of two, and it works for a process started from Terminal.
 - **Bundle layout**: the main binary is `Contents/MacOS/SkyClaudeApp` (the CLI is `skyclaude`; the volume is
   case-insensitive).
+- **Launcher hotkey is `ctrl+space`** (changed on the user's request on 2026-12-22: SkyClaude replaces Skydive, which is switched off).

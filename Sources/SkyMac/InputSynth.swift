@@ -32,7 +32,9 @@ public final class MacActuator: Actuator, @unchecked Sendable {
     public func perform(_ command: Command) async throws {
         do {
             try await run(command)
+            perceiver.noteAction()
         } catch {
+            perceiver.noteAction()
             await releaseAll()
             if error is CancellationError { throw ActionError("cancelled") }
             throw error

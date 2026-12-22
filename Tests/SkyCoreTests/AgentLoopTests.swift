@@ -164,7 +164,7 @@ private let passwordField = AXElementInfo(id: 2, role: "textfield", title: "Pass
         #expect(rig.outcomes[1] == "click 2,2 -> skipped: the user took control")
         #expect(rig.events.get().contains { if case .userInterrupted = $0 { return true }; return false })
         #expect(rig.ui.phases.get().contains(.paused))
-        #expect(rig.message(0, 1).contains("The user took control"))
+        #expect(rig.message(0, 1).contains("you have control back"))
         #expect(r.status == .done)
         #expect(rig.activity!.synthetic.get() == 1)
     }
@@ -295,6 +295,18 @@ private let passwordField = AXElementInfo(id: 2, role: "textfield", title: "Pass
         #expect(rig.ui.phases.get().contains(.waitingForUser))
     }
 
+    @Test func guideModeAdvancesOnUserInputEvenWithoutVisibleChange() async {
+        let rig = Rig(["circle 1,1 5\nlook", "clear\ndone \"ok\""])
+        rig.perceiver.defaultChange.set(false)                 // nothing the change detector would notice
+        rig.activity = FakeActivity([999, 0.0, 0.2])          // no input yet, then input, then a short pause
+        rig.config.guideUserPause = 0.1
+        rig.config.guideWaitSeconds = 5
+        let r = await rig.run(TaskRequest(prompt: "how", mode: .guide))
+        #expect(r.status == .done)
+        #expect(r.turns == 2)
+        #expect(r.seconds < 3)
+    }
+
     @Test func guideModeEndsAfterTwoIdleWaits() async {
         let rig = Rig(Array(repeating: "circle 1,1 5\nlook", count: 5))
         rig.perceiver.defaultChange.set(false)
@@ -401,5 +413,38 @@ private let passwordField = AXElementInfo(id: 2, role: "textfield", title: "Pass
     @Test func tokenEstimateCountsImageTiles() {
         let f = Frame(jpeg: Data(), width: 1470, height: 956, timestamp: Date())
         #expect(Prompts.estimateTokens(text: "", frame: f) == 53 * 35)
+    }
+}
+
+@Suite struct TitleEchoTests {
+    let keys = [AXElementInfo(id: 10, role: "button", title: "7", frame: Rect(x: 0, y: 0, width: 10, height: 10)),
+                AXElementInfo(id: 18, role: "button", title: "1", frame: Rect(x: 20, y: 0, width: 10, height: 10)),
+                AXElementInfo(id: 30, role: "button", title: "Save", frame: Rect(x: 40, y: 0, width: 10, height: 10)),
+                AXElementInfo(id: 31, role: "button", title: "Save", frame: Rect(x: 60, y: 0, width: 10, height: 10))]
+
+    @Test func matchingTitleRunsAsWritten() async {
+        let rig = Rig(["press #18 \"1\"\nlook", "done"], observation: makeObservation(elements: keys))
+        _ = await rig.run()
+        #expect(rig.actuator.performed.get() == [.press(18)])
+    }
+
+    @Test func mixedUpIdIsCorrectedWhenTheTitleIsUnique() async {
+        let rig = Rig(["press #10 \"1\"\nlook", "done"], observation: makeObservation(elements: keys))
+        _ = await rig.run()
+        #expect(rig.actuator.performed.get() == [.press(18)])
+    }
+
+    @Test func ambiguousOrUnknownTitleFailsInsteadOfGuessing() async {
+        let rig = Rig(["press #10 \"Save\"\nclick 1,1\nlook", "fail"], observation: makeObservation(elements: keys))
+        _ = await rig.run()
+        #expect(rig.actuator.performed.get().isEmpty)
+        #expect(rig.outcomes[0].contains("element #10 is \"7\", not \"Save\""))
+    }
+
+    @Test func parserKeepsTheEchoedTitleOutOfTheCommand() throws {
+        let line = StreamingLineParser().feed("press #12 \"Save\"\n")[0]
+        #expect(line.result == .success(.press(12)))
+        #expect(line.expectedTitle == "Save")
+        #expect(StreamingLineParser().feed("press #12\n")[0].expectedTitle == nil)
     }
 }

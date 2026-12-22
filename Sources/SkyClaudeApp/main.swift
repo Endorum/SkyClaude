@@ -23,6 +23,7 @@ if IPCClient.ping(path: options.socket, timeout: 0.5) != nil {
 MainActor.assumeIsolated {
     let application = NSApplication.shared
     application.setActivationPolicy(.accessory)
+    if let forced = options.appearance { application.appearance = NSAppearance(named: forced == "dark" ? .darkAqua : .aqua) }
 
     let mainSize = NSScreen.screens.first?.frame.size ?? NSSize(width: 1470, height: 956)
     let platform: PlatformServices = options.demo

@@ -220,6 +220,12 @@ private struct ArgScanner {
 public extension Command {
     /// Parses one complete line. Throws ParseError with a message useful to the model (it is fed back verbatim).
     static func parse(_ line: String) throws -> Command {
+        var label: String?
+        return try parse(line, expectedTitle: &label)
+    }
+
+    /// Like `parse`, and also returns the optional title echoed after an element id (`press #12 "Save"`).
+    static func parse(_ line: String, expectedTitle: inout String?) throws -> Command {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw ParseError("empty command") }
 
@@ -236,6 +242,7 @@ public extension Command {
             // `click #12` is a common slip for `press #12`: accept it for plain left clicks.
             if verb == "click", a.rest.drop(while: { $0 == " " }).hasPrefix("#") {
                 let id = try a.id()
+                expectedTitle = a.optionalString()
                 try a.end()
                 return .press(id)
             }
@@ -272,13 +279,13 @@ public extension Command {
             }
             return .key(combo)
         case "press":
-            let id = try a.id(); try a.end()
+            let id = try a.id(); expectedTitle = a.optionalString(); try a.end()
             return .press(id)
         case "set":
             let id = try a.id()
             return .set(id, try a.string())
         case "focus":
-            let id = try a.id(); try a.end()
+            let id = try a.id(); expectedTitle = a.optionalString(); try a.end()
             return .focus(id)
         case "openapp":
             return .openApp(try a.string())
@@ -436,7 +443,9 @@ public final class StreamingLineParser {
         let text = body.trimmingCharacters(in: .whitespaces)
         guard !text.isEmpty else { return nil }
         do {
-            return ParsedLine(raw: raw, result: .success(try Command.parse(text)))
+            var label: String?
+            let command = try Command.parse(text, expectedTitle: &label)
+            return ParsedLine(raw: raw, result: .success(command), expectedTitle: label)
         } catch let e as ParseError {
             return ParsedLine(raw: raw, result: .failure(e))
         } catch {

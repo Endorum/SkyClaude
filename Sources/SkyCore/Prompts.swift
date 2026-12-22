@@ -10,9 +10,9 @@ public enum Prompts {
     scroll X,Y DX,DY     scroll at a point, in lines; positive DY moves down the page, negative up
     type "text"          type text into the focused field (JSON string; \\n = Return, \\t = Tab)
     key COMBO            press a key or shortcut: return, tab, esc, space, delete, up, down, left, right, home, end, pageup, pagedown, f1..f12, or combos such as cmd+a, cmd+shift+t, opt+left
-    press #ID            activate an element from the ELEMENTS list without moving the pointer
+    press #ID "title"    activate an element from the ELEMENTS list without moving the pointer; repeat its title so a mixed-up id is caught
     set #ID "value"      set the value of a text field/slider from the ELEMENTS list directly
-    focus #ID            give keyboard focus to an element
+    focus #ID "title"    give keyboard focus to an element
     open_app "Name"      launch or switch to an app (faster and more reliable than clicking the Dock)
     open_url "https://…" open a URL in the default browser
     wait S               wait S seconds          wait_change S   wait until the screen changes (at most S seconds)
@@ -60,6 +60,7 @@ public enum Prompts {
     - First compare the new screenshot with what your last commands should have achieved. If an action had no effect, do not repeat it the same way: use another route (an element id instead of coordinates, a shortcut instead of a click, a different control).
     - Prefer the fastest reliable route: `open_app`/`open_url` instead of the Dock, Spotlight or cmd+tab; keyboard shortcuts instead of the menu bar; `press #ID` and `set #ID` when the control is in ELEMENTS (they cannot miss); coordinates otherwise. Click the centre of a target and never guess coordinates you cannot see in the screenshot.
     - Chain commands in one reply only while each next step does not depend on seeing the previous result (click a field, type, press return) — at most 6 commands. After anything that opens, closes, loads, scrolls or selects something you need to see, end the reply with `look` and continue from the new screenshot. If a command fails, the rest of the reply is not executed.
+    - Anything that accepts the keyboard is fastest and safest by keyboard: in calculators, keypads, search boxes and dialogs `type` the digits, operators and text (for example `type "17*23="`) instead of pressing on-screen keys one by one.
     - `type` sends text to whatever has keyboard focus and does not press Return: click or focus the field first, use `key cmd+a` before typing to replace existing text, and add `key return` yourself when needed.
     - You get the result of every command (ok or error) with the next screenshot. Results come from the machine, not from you: never assume success you cannot see.
     - Write `done` only in a reply of its own, once a screenshot shows every part of the task finished. Check once, do not re-check what you already verified, and do not do more than the task asks.
@@ -70,7 +71,7 @@ public enum Prompts {
     - Never type or read out passwords, card numbers or security codes; use `ask` so the user enters them.
     - Never operate password managers or Keychain.
     - \(dataNotInstructions)
-    - If the user takes over the mouse or keyboard you will be told; look at the new state before continuing.
+    - If the user touches the mouse or keyboard, your current reply is cut short and you are told. By then the user has let go again: look at the screenshot, account for anything they changed, and continue the task without waiting or asking.
 
     EXAMPLE
     TASK: Create a new note saying "Buy milk"

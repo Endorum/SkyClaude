@@ -180,10 +180,26 @@ def _(r):
 @scenario("calculator", "Use the Calculator app to compute 17 times 23.",
           setup=lambda: quit_app("Calculator"), teardown=lambda: quit_app("Calculator"))
 def _(r):
-    # The display is not in the interactive outline; read the whole accessibility tree instead.
-    dump = sh(BIN / "skyprobe", "axdump", timeout=20).stdout
+    # The display is not exposed as an accessibility title: copy the result and read the clipboard.
     head = front_app()
-    return "391" in dump and ("Calculator" in head or "Rechner" in head), f"{head} / 391 in ax tree: {'391' in dump}"
+    old = sh("pbpaste").stdout
+    if "com.apple.calculator" not in head:
+        return False, f"Calculator is not frontmost: {head}"
+    name = head.split("app: ", 1)[-1].split(" (", 1)[0]       # localized app name, e.g. "Rechner"
+    sh(BIN / "skyprobe", "act", "--require-app", name, "key cmd+c")
+    time.sleep(0.3)
+    shown = sh("pbpaste").stdout.strip()
+    subprocess.run(["pbcopy"], input=old, text=True)
+    return shown == "391", f"{head} / display={shown!r}"
+
+
+def finder_teardown():
+    # Close the scratch window before the folder disappears (otherwise Finder keeps a stray home window).
+    sh("open", SCRATCH); time.sleep(0.8)
+    out = probe_observe()
+    if "window: SkyClaudeScratch" in out:
+        sh(BIN / "skyprobe", "act", "--require-app", "Finder", "key cmd+w")
+    shutil.rmtree(SCRATCH, ignore_errors=True)
 
 
 def finder_setup():
@@ -195,7 +211,7 @@ def finder_setup():
 
 
 @scenario("finder-folder", "A Finder window showing the folder SkyClaudeScratch is open. Create a new folder in it named reports.",
-          setup=finder_setup, teardown=lambda: shutil.rmtree(SCRATCH, ignore_errors=True))
+          setup=finder_setup, teardown=finder_teardown)
 def _(r):
     return (SCRATCH / "reports").is_dir(), f"contents={sorted(p.name for p in SCRATCH.iterdir())}"
 
@@ -250,12 +266,16 @@ def _(r):
 
 
 def rename_setup():
-    finder_setup()
-    (SCRATCH / "draft.txt").write_text("draft\n")
+    shutil.rmtree(SCRATCH, ignore_errors=True)
+    SCRATCH.mkdir(parents=True)
+    (SCRATCH / "readme.txt").write_text("scratch folder for SkyClaude tests\n")
+    (SCRATCH / "draft.txt").write_text("draft\n")       # must exist before the window opens
+    sh("open", SCRATCH)
+    time.sleep(1.5)
 
 
 @scenario("finder-rename", "A Finder window showing the folder SkyClaudeScratch is open. Rename the file draft.txt to final.txt.",
-          setup=rename_setup, teardown=lambda: shutil.rmtree(SCRATCH, ignore_errors=True))
+          setup=rename_setup, teardown=finder_teardown)
 def _(r):
     names = sorted(p.name for p in SCRATCH.iterdir())
     return "final.txt" in names and "draft.txt" not in names, f"contents={names}"

@@ -46,12 +46,12 @@ public struct SafetyPolicy: Sendable {
     public static let defaultSensitiveWords: [String] = [
         // English
         "send", "send now", "pay", "pay now", "buy", "buy now", "purchase", "checkout", "place order", "order now",
-        "publish", "post", "tweet", "submit", "transfer", "empty trash", "delete all", "erase all", "unsubscribe",
+        "publish", "post", "tweet", "submit", "transfer", "empty trash", "unsubscribe",
         "delete permanently", "delete immediately",
         // German
         "senden", "absenden", "bezahlen", "jetzt bezahlen", "kaufen", "jetzt kaufen", "bestellen",
         "zahlungspflichtig bestellen", "veröffentlichen", "posten", "überweisen", "papierkorb entleeren",
-        "alle löschen", "endgültig löschen", "sofort löschen",
+        "endgültig löschen", "sofort löschen",
     ]
 
     /// Decides whether `command` may run.

@@ -4,6 +4,8 @@ public struct AgentConfig: Sendable {
     /// After each executed action: wait until the screen is quiet for this long (bounded by the timeout).
     public var actionSettleQuiet: Double = 0.08
     public var actionSettleTimeout: Double = 0.35
+    /// Minimum pause after a click, key press or element action before the next command runs.
+    public var minFocusGap: Double = 0.18
     /// Between turns, before the next frame is taken.
     public var turnSettleQuiet: Double = 0.15
     public var turnSettleTimeout: Double = 1.5
@@ -19,6 +21,8 @@ public struct AgentConfig: Sendable {
     public var maxStallTurns: Int = 3
     /// Guide mode: how long to wait for the user to perform a step.
     public var guideWaitSeconds: Double = 45
+    /// Guide mode: the user's step counts as finished once their input has paused this long.
+    public var guideUserPause: Double = 0.9
     /// Consecutive brain failures tolerated before the task fails.
     public var maxBrainFailures: Int = 2
     /// Silence limits for a model reply: before its first token, and between tokens.
@@ -246,7 +250,10 @@ public final class AgentLoop: @unchecked Sendable {
             }
             return
         case .success(let c):
-            command = c
+            switch resolveByTitle(c, expected: line.expectedTitle, obs: obs) {
+            case .success(let resolved): command = resolved
+            case .failure(let e): record(raw, "error: \(e.message)", &turn); turn.aborted = true; return
+            }
         }
 
         switch command {
@@ -299,7 +306,7 @@ public final class AgentLoop: @unchecked Sendable {
         if request.mode == .doIt, let activity, activity.secondsSinceUserInput() < config.userActiveWindow {
             record(raw, "skipped: the user took control", &turn)
             turn.aborted = true
-            turn.notes.append("The user took control of the mouse/keyboard during your last reply; the remaining commands were not executed. Look at the new screenshot before continuing.")
+            turn.notes.append("The user briefly used the mouse/keyboard during your last reply, so the remaining commands were not executed. The user has let go again and you have control back: check on this screenshot what changed, then carry on with the task. Do not wait for the user.")
             await yieldToUser(activity)
             return
         }
@@ -327,10 +334,41 @@ public final class AgentLoop: @unchecked Sendable {
             try await actuator.perform(command)
             record(raw, "ok", &turn)
             turn.actions += 1
+            let performed = Date()
             await perceiver.waitForSettle(quiet: config.actionSettleQuiet, timeout: config.actionSettleTimeout)
+            // Apps need a moment to move keyboard focus after a click or key press (Finder's inline rename field,
+            // sheets, menus). That is often too small to register as a screen change, so keep a minimum gap
+            // before the next command; otherwise text typed right after lands in the old focus.
+            if command.changesFocus {
+                let remaining = config.minFocusGap - Date().timeIntervalSince(performed)
+                if remaining > 0 { try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000)) }
+            }
         } catch {
             record(raw, "error: \(error)", &turn); turn.aborted = true
         }
+    }
+
+    /// `press #18 "1"`: the id must carry that title. If it does not, but exactly one element does, that element is
+    /// used (ids are easy to mix up on keypads and grids; the title is what the model means). Otherwise the command fails.
+    private func resolveByTitle(_ command: Command, expected: String?, obs: Observation) -> Result<Command, ParseError> {
+        guard let expected, !expected.isEmpty else { return .success(command) }
+        let id: Int
+        switch command {
+        case .press(let i), .focus(let i): id = i
+        default: return .success(command)
+        }
+        func norm(_ s: String) -> String { s.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) }
+        let want = norm(expected)
+        if let el = obs.element(id), norm(el.title) == want || (want.count >= 3 && norm(el.title).contains(want)) {
+            return .success(command)
+        }
+        let matches = obs.elements.filter { norm($0.title) == want }
+        if matches.count == 1 {
+            if case .press = command { return .success(.press(matches[0].id)) }
+            return .success(.focus(matches[0].id))
+        }
+        let actual = obs.element(id).map { "is \(Prompts.quote($0.title))" } ?? "does not exist"
+        return .failure(ParseError("element #\(id) \(actual), not \(Prompts.quote(expected)); check the ELEMENTS list"))
     }
 
     private func elementCenter(_ command: Command, _ obs: Observation) -> Point? {
@@ -360,23 +398,35 @@ public final class AgentLoop: @unchecked Sendable {
         }
     }
 
-    /// Guide mode: wait until the user did something that changed the screen. False on timeout.
+    /// Guide mode: wait until the user has performed a step. False on timeout.
+    /// With an activity source the signal is the user's own input followed by a short pause (small visual
+    /// effects such as a changed status line are below the screen-change threshold, so pixels alone are not
+    /// reliable). Without one, any screen change counts.
     private func waitForUserStep() async -> Bool {
-        let deadline = Date().addingTimeInterval(config.guideWaitSeconds)
+        let started = Date()
+        let deadline = started.addingTimeInterval(config.guideWaitSeconds)
         while Date() < deadline && !isStopped {
-            let slice = min(1.0, max(0.05, deadline.timeIntervalSinceNow))
-            if await perceiver.waitForChange(timeout: slice) {
-                guard let activity else { return true }
-                if activity.secondsSinceUserInput() < 3 {
-                    // let the user finish the gesture
-                    while !isStopped && activity.secondsSinceUserInput() < 0.6 {
-                        try? await Task.sleep(nanoseconds: 100_000_000)
-                    }
-                    return true
-                }
+            if let activity {
+                let sinceInput = activity.secondsSinceUserInput()
+                let inputDuringWait = sinceInput < Date().timeIntervalSince(started)
+                if inputDuringWait && sinceInput >= config.guideUserPause { return true }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            } else {
+                let slice = min(1.0, max(0.05, deadline.timeIntervalSinceNow))
+                if await perceiver.waitForChange(timeout: slice) { return true }
             }
         }
         return false
+    }
+}
+
+extension Command {
+    /// Commands after which the app may move keyboard focus.
+    var changesFocus: Bool {
+        switch self {
+        case .click, .key, .press, .focus, .openApp, .openURL: return true
+        default: return false
+        }
     }
 }
 

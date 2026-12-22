@@ -104,7 +104,11 @@ public struct ParseError: Error, Equatable, Sendable, CustomStringConvertible {
 public struct ParsedLine: Equatable, Sendable {
     public var raw: String
     public var result: Result<Command, ParseError>
-    public init(raw: String, result: Result<Command, ParseError>) { self.raw = raw; self.result = result }
+    /// For `press #ID "title"` / `focus #ID "title"`: the title the model expects that element to have.
+    public var expectedTitle: String?
+    public init(raw: String, result: Result<Command, ParseError>, expectedTitle: String? = nil) {
+        self.raw = raw; self.result = result; self.expectedTitle = expectedTitle
+    }
 }
 
 // MARK: - Perception

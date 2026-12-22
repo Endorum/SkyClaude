@@ -45,6 +45,7 @@ public final class ScreenPerceiver: NSObject, Perceiver, SCStreamOutput, SCStrea
     private var latestBuffer: CVPixelBuffer?
     private var latestImage: CGImage?
     private var latestTime = Date.distantPast
+    private var lastActionTime = Date.distantPast
     private var reference: [UInt8]?          // fingerprint at the last detected change
     private var lastChangeUptime = 0.0
     private var changeSeq: UInt64 = 0
@@ -221,6 +222,7 @@ public final class ScreenPerceiver: NSObject, Perceiver, SCStreamOutput, SCStrea
             lock.unlock()
             if !delivering { try await captureOneShot() }
             if needsCheck { Task { await self.refreshExclusion() } }
+            try await ensureFrameAfterLastAction()
             lock.lock()
             let buffer = latestBuffer, image = latestImage, time = latestTime
             lock.unlock()
@@ -247,6 +249,34 @@ public final class ScreenPerceiver: NSObject, Perceiver, SCStreamOutput, SCStrea
             appName: snap.appName, bundleID: snap.bundleID, windowTitle: snap.windowTitle, elements: snap.elements,
             secureInputActive: IsSecureEventInputEnabled() || snap.focusedSecure,
             cursor: Point(x: Double(cursor.x), y: Double(cursor.y)))
+    }
+
+    // MARK: frame fence
+
+    /// Called by the actuator after every synthesized action.
+    public func noteAction() {
+        lock.lock(); lastActionTime = Date(); lock.unlock()
+    }
+
+    /// Frame fence: the model must never decide on a picture taken before its own last action took effect.
+    /// The stream only delivers frames when pixels change, so "no newer frame" can mean "nothing changed" or
+    /// "the change has not arrived yet". Wait briefly for a frame newer than the action; if none comes, take a
+    /// fresh one-shot capture so the frame is guaranteed to postdate the action.
+    private func ensureFrameAfterLastAction() async throws {
+        let margin = 0.05
+        func isFresh() -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            return latestTime.timeIntervalSince(lastActionTime) >= margin
+        }
+        if isFresh() { return }
+        let deadline = Date().addingTimeInterval(0.25)
+        while Date() < deadline {
+            try? await Task.sleep(nanoseconds: 15_000_000)
+            if isFresh() { return }
+        }
+        lock.lock(); let sinceAction = Date().timeIntervalSince(lastActionTime); lock.unlock()
+        if sinceAction < margin { try? await Task.sleep(nanoseconds: UInt64((margin - sinceAction) * 1_000_000_000)) }
+        try await captureOneShot()
     }
 
     public func waitForSettle(quiet: Double, timeout: Double) async {

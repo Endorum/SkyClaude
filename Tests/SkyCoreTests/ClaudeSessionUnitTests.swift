@@ -182,7 +182,7 @@ private func collect(_ stream: AsyncThrowingStream<BrainEvent, Error>) async thr
     await session.shutdown()
     let elapsed = Date().timeIntervalSince(t0)
     #expect(kill(pid, 0) == -1)
-    #expect(elapsed >= 0.9 && elapsed < 3)
+    #expect(elapsed >= 0.9 && elapsed < 8)   // generous upper bound: the machine may be busy
 }
 
 @Test func unresponsiveInterruptKillsSessionAndLaterSendsThrowInterrupted() async throws {

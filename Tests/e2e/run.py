@@ -266,8 +266,12 @@ def _(r):
 
 
 def rename_setup():
-    finder_setup()
-    (SCRATCH / "draft.txt").write_text("draft\n")
+    shutil.rmtree(SCRATCH, ignore_errors=True)
+    SCRATCH.mkdir(parents=True)
+    (SCRATCH / "readme.txt").write_text("scratch folder for SkyClaude tests\n")
+    (SCRATCH / "draft.txt").write_text("draft\n")       # must exist before the window opens
+    sh("open", SCRATCH)
+    time.sleep(1.5)
 
 
 @scenario("finder-rename", "A Finder window showing the folder SkyClaudeScratch is open. Rename the file draft.txt to final.txt.",

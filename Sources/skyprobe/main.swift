@@ -410,7 +410,7 @@ func cmdRelease() async -> Int32 {
     let left = CGEventSource.buttonState(.combinedSessionState, button: .left)
     let right = CGEventSource.buttonState(.combinedSessionState, button: .right)
     let flags = CGEventSource.flagsState(.combinedSessionState).intersection([.maskCommand, .maskShift, .maskAlternate, .maskControl])
-    await MacActuator(perceiver: ScreenPerceiver()).releaseAll()
+    MacActuator(perceiver: ScreenPerceiver()).releaseEverything()
     out(jsonString(["leftWasDown": left, "rightWasDown": right, "modifiersWereDown": !flags.isEmpty]))
     return 0
 }

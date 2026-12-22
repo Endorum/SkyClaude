@@ -15,9 +15,9 @@ public final class MacActuator: Actuator, @unchecked Sendable {
     private let activity: UserActivitySource?
     private let source: CGEventSource?
     private let lock = Gate()
-    private var heldButton: MouseButton?
-    private var heldAt = CGPoint.zero
-    private var heldModifiers: [CGKeyCode] = []
+    private var held = HeldInput()
+    /// systemUptime at which the running command started; physical input after it means the user took over.
+    private var commandStart = 0.0
 
     public init(perceiver: ScreenPerceiver, activity: UserActivitySource? = nil) {
         self.perceiver = perceiver
@@ -30,6 +30,7 @@ public final class MacActuator: Actuator, @unchecked Sendable {
     // MARK: Actuator
 
     public func perform(_ command: Command) async throws {
+        lock.lock(); commandStart = ProcessInfo.processInfo.systemUptime; lock.unlock()
         do {
             try await run(command)
             perceiver.noteAction()
@@ -41,19 +42,34 @@ public final class MacActuator: Actuator, @unchecked Sendable {
         }
     }
 
-    public func releaseAll() async {
+    public func releaseAll() async { releaseHeldInput() }
+
+    /// Releases the buttons and modifier keys this actuator has put down — and nothing else: a button or key the
+    /// human is holding stays down. Synchronous, so it can run on the way out of the process.
+    public func releaseHeldInput() {
         lock.lock()
-        let button = heldButton, at = heldAt
-        heldButton = nil; heldModifiers = []
+        let (button, at, modifiers) = held.drain()
         lock.unlock()
-        let cursor = CGEvent(source: nil)?.location ?? at
-        if button == .left || CGEventSource.buttonState(.combinedSessionState, button: .left) {
-            postMouse(.leftMouseUp, cursor, .left, clickState: 1)
+        if let button {
+            let cursor = CGEvent(source: nil)?.location ?? at
+            if button == .left { postMouse(.leftMouseUp, cursor, .left, clickState: 1) }
+            else { postMouse(.rightMouseUp, cursor, .right, clickState: 1) }
         }
-        if button == .right || CGEventSource.buttonState(.combinedSessionState, button: .right) {
-            postMouse(.rightMouseUp, cursor, .right, clickState: 1)
+        for code in modifiers {
+            if let e = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false) {
+                e.flags = []
+                post(e)
+            }
         }
-        // Key-up for every modifier (left and right): cmd, shift, opt, ctrl, fn.
+    }
+
+    /// Panic path (`skyprobe release`): releases every button and modifier the session reports as down, whoever
+    /// holds it. Never used by the agent loop.
+    public func releaseEverything() {
+        releaseHeldInput()
+        let cursor = CGEvent(source: nil)?.location ?? .zero
+        if CGEventSource.buttonState(.combinedSessionState, button: .left) { postMouse(.leftMouseUp, cursor, .left, clickState: 1) }
+        if CGEventSource.buttonState(.combinedSessionState, button: .right) { postMouse(.rightMouseUp, cursor, .right, clickState: 1) }
         for code in [kVK_Command, kVK_RightCommand, kVK_Shift, kVK_RightShift, kVK_Option, kVK_RightOption,
                      kVK_Control, kVK_RightControl, kVK_Function] {
             if let e = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(code), keyDown: false) {
@@ -114,6 +130,14 @@ public final class MacActuator: Actuator, @unchecked Sendable {
         let s = max(seconds * max(0, speed), floor)
         if s > 0 { try await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
         try Task.checkCancellation()
+        // Physical input since this command began: the human has taken over. Stop mid-command (a long `type`, a
+        // drag, a scroll) instead of interleaving with what they are doing.
+        if let activity {
+            lock.lock(); let started = commandStart; lock.unlock()
+            if activity.secondsSinceUserInput() < ProcessInfo.processInfo.systemUptime - started {
+                throw ActionError("the user took control")
+            }
+        }
     }
 
     private func post(_ event: CGEvent) {
@@ -201,7 +225,9 @@ public final class MacActuator: Actuator, @unchecked Sendable {
     }
 
     private func setHeld(_ button: MouseButton?, _ at: CGPoint) {
-        lock.lock(); heldButton = button; heldAt = at; lock.unlock()
+        lock.lock()
+        if let button { held.press(button, at: at) } else { held.releaseButton() }
+        lock.unlock()
     }
 
     // MARK: keyboard
@@ -300,7 +326,7 @@ public final class MacActuator: Actuator, @unchecked Sendable {
             guard let (mcode, mflag) = MacActuator.modifierKeys[m] else { continue }
             flags.insert(mflag)
             pressed.append(mcode)
-            lock.lock(); heldModifiers = pressed; lock.unlock()
+            lock.lock(); held.press(modifier: mcode); lock.unlock()
             try postKey(mcode, down: true, flags: flags)
             try await pause(0.004, floor: 0.001)
         }
@@ -318,8 +344,8 @@ public final class MacActuator: Actuator, @unchecked Sendable {
             try await pause(0.004, floor: 0.001)
             if let (_, mflag) = MacActuator.modifierKeys.values.first(where: { $0.0 == mcode }) { flags.remove(mflag) }
             try postKey(mcode, down: false, flags: flags.subtracting(.maskSecondaryFn))
+            lock.lock(); held.release(modifier: mcode); lock.unlock()
         }
-        lock.lock(); heldModifiers = []; lock.unlock()
         try await pause(0.004)
     }
 
@@ -327,6 +353,13 @@ public final class MacActuator: Actuator, @unchecked Sendable {
 
     private func element(_ id: Int) throws -> AXUIElement {
         guard let el = perceiver.axHandle(id) else { throw ActionError("no element #\(id) in the last observation") }
+        // Accessibility actions reach background apps too: the element must belong to the app in front NOW, not
+        // to whatever was in front when the outline was read.
+        var pid: pid_t = 0
+        let owner: pid_t? = AXUIElementGetPid(el, &pid) == .success ? pid : nil
+        try ElementOwnership.check(id: id, ownerPID: owner,
+                                   ownerName: owner.flatMap { NSRunningApplication(processIdentifier: $0)?.localizedName },
+                                   frontPID: frontmostApplication()?.processIdentifier)
         return el
     }
 
@@ -360,7 +393,9 @@ public final class MacActuator: Actuator, @unchecked Sendable {
 
     private func set(_ id: Int, _ value: String) async throws {
         let el = try element(id)
-        let secure = (axString(axAttr(el, kAXSubroleAttribute)) ?? "") == "AXSecureTextField"
+        if (axString(axAttr(el, kAXSubroleAttribute)) ?? "") == "AXSecureTextField" {
+            throw ActionError("element #\(id) is a password field; SkyClaude never fills those in")
+        }
         var settable: DarwinBoolean = false
         guard AXUIElementIsAttributeSettable(el, kAXValueAttribute as CFString, &settable) == .success, settable.boolValue else {
             throw ActionError("element #\(id) does not accept a value")
@@ -377,7 +412,6 @@ public final class MacActuator: Actuator, @unchecked Sendable {
         }
         let err = AXUIElementSetAttributeValue(el, kAXValueAttribute as CFString, newValue)
         guard err == .success else { throw ActionError("could not set value of #\(id) (AX error \(err.rawValue))") }
-        if secure { return }
         try await pause(0.03, floor: 0.01)
         let after = axAttr(el, kAXValueAttribute)
         let ok: Bool
@@ -399,8 +433,7 @@ public final class MacActuator: Actuator, @unchecked Sendable {
 
     private func openApp(_ name: String) async throws {
         let ws = NSWorkspace.shared
-        let wanted = name.trimmingCharacters(in: .whitespaces)
-        guard !wanted.isEmpty else { throw ActionError("empty app name") }
+        let wanted = try LaunchTarget.appName(name)
         var url: URL? = ws.urlForApplication(withBundleIdentifier: wanted)
         var running = ws.runningApplications.first {
             $0.activationPolicy == .regular &&
@@ -408,9 +441,7 @@ public final class MacActuator: Actuator, @unchecked Sendable {
         }
         if url == nil, running == nil {
             let file = wanted.hasSuffix(".app") ? wanted : wanted + ".app"
-            let dirs = ["/Applications", "/System/Applications", "/System/Applications/Utilities", "/Applications/Utilities",
-                        NSHomeDirectory() + "/Applications", "/System/Library/CoreServices", "/System/Library/CoreServices/Applications"]
-            outer: for dir in dirs {
+            outer: for dir in LaunchTarget.applicationDirectories {
                 let direct = dir + "/" + file
                 if FileManager.default.fileExists(atPath: direct) { url = URL(fileURLWithPath: direct); break }
                 for entry in (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []
@@ -446,9 +477,7 @@ public final class MacActuator: Actuator, @unchecked Sendable {
     }
 
     private func openURL(_ text: String) async throws {
-        guard let url = URL(string: text), let scheme = url.scheme, !scheme.isEmpty else {
-            throw ActionError("invalid URL \"\(text)\"")
-        }
+        let url = try LaunchTarget.webURL(text)
         guard NSWorkspace.shared.open(url) else { throw ActionError("could not open \(text)") }
     }
 }

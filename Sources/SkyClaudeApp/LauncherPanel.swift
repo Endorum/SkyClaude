@@ -248,7 +248,7 @@ final class LauncherController: NSObject, NSWindowDelegate {
     var voice: VoiceService? { didSet { oldValue?.cancel(); wireVoice() } }
 
     private let model = LauncherModel()
-    private var trigger = VoiceTrigger()
+    private var trigger = VoiceTrigger(holdThreshold: 0.35)   // a little longer: the left Option key is also used for typing
     private let panel: KeyPanel
     private let focus: FocusKeeper
     private var keyMonitor: Any?
@@ -321,6 +321,7 @@ final class LauncherController: NSObject, NSWindowDelegate {
     }
 
     private func perform(_ action: VoiceTrigger.Action) {
+        if action != .none { Log.info("voice: \(action)") }
         switch action {
         case .none:
             break
@@ -363,11 +364,14 @@ final class LauncherController: NSObject, NSWindowDelegate {
         model.voice = .idle
     }
 
-    /// Right Option held for a moment = push-to-talk.
+    /// Either Option key held on its own for a moment = push-to-talk.
     private func handleFlags(_ event: NSEvent) {
-        guard event.keyCode == 61, model.voiceEnabled else { return }             // right Option
+        guard event.keyCode == 58 || event.keyCode == 61, model.voiceEnabled else { return }   // left / right Option
         let now = ProcessInfo.processInfo.systemUptime
+        let others: NSEvent.ModifierFlags = [.command, .control, .shift]
         if event.modifierFlags.contains(.option) {
+            guard event.modifierFlags.intersection(others).isEmpty else { return }           // a shortcut, not talking
+            Log.info("voice: option key down (key code \(event.keyCode))")
             trigger.keyDown(at: now)
             let delay = trigger.holdThreshold
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
@@ -463,6 +467,8 @@ final class LauncherController: NSObject, NSWindowDelegate {
                 guard let self, event.window === self.panel else { return false }
                 if KeyPanel.isAgentEvent(event) { return false }
                 if event.type == .flagsChanged { self.handleFlags(event); return false }
+                // Typing with Option held (⌥L = @) is typing, not push-to-talk.
+                self.perform(self.trigger.otherKeyPressed())
                 return self.handleKey(event)
             }
             return consumed ? nil : event

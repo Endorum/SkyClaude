@@ -157,6 +157,16 @@ public struct VoiceTrigger: Equatable, Sendable {
         return .finish(submit: autoSubmit)
     }
 
+    /// Another key was pressed while the push-to-talk key is down: the user is typing a character with Option
+    /// (⌥L = @ on a German keyboard), not talking. Abandons a pending hold and cancels a recording it started.
+    public mutating func otherKeyPressed() -> Action {
+        guard keyDownAt != nil else { return .none }
+        keyDownAt = nil
+        guard active == .hold else { return .none }
+        active = nil
+        return .cancel
+    }
+
     /// The microphone button was clicked.
     public mutating func toggle() -> Action {
         if active != nil { active = nil; keyDownAt = nil; return .finish(submit: false) }

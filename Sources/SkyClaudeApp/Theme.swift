@@ -52,7 +52,7 @@ enum Strings {
     static var voiceStart: String { t("Dictate (or hold right ⌥)", "Diktieren (oder rechte ⌥ halten)") }
     static var voiceStop: String { t("Stop listening", "Zuhören beenden") }
     static var voiceNothingHeard: String { t("I didn't catch anything.", "Ich habe nichts verstanden.") }
-    static var hintTalk: String { t("talk", "sprechen") }
+    static var hintTalk: String { t("hold to talk", "halten & sprechen") }
     static var menuVoice: String { t("Voice", "Sprache") }
     static var menuVoiceEnabled: String { t("Voice Input", "Spracheingabe") }
     static var menuVoiceAutoSubmit: String { t("Run When I Release the Key", "Beim Loslassen der Taste starten") }

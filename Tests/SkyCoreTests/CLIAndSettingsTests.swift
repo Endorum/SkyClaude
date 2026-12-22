@@ -363,3 +363,21 @@ private func parse(_ args: String...) throws -> CLICommand { try CLIParser.parse
         #expect(t.holdElapsed(at: 0.3) == .none)                  // a pending hold is forgotten too
     }
 }
+
+@Test func typingWithOptionHeldIsNotPushToTalk() {
+    var t = VoiceTrigger(holdThreshold: 0.35)
+    t.keyDown(at: 0)
+    #expect(t.otherKeyPressed() == .none)                 // ⌥L typed quickly: the pending hold is dropped
+    #expect(t.holdElapsed(at: 0.4) == .none)
+    #expect(t.keyUp(at: 0.5, autoSubmit: true) == .none)
+
+    t.keyDown(at: 1)
+    #expect(t.holdElapsed(at: 1.4) == .start)             // held alone: listening
+    #expect(t.otherKeyPressed() == .cancel)               // … then a character key: it was typing after all
+    #expect(t.keyUp(at: 2, autoSubmit: true) == .none)
+
+    t.keyDown(at: 3)
+    #expect(t.holdElapsed(at: 3.4) == .start)
+    #expect(t.keyUp(at: 5, autoSubmit: true) == .finish(submit: true))
+    #expect(t.otherKeyPressed() == .none)                 // ordinary typing afterwards is unaffected
+}

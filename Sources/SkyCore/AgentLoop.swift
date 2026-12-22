@@ -280,7 +280,7 @@ public final class AgentLoop: @unchecked Sendable {
             }
             await ui.phaseChanged(.waitingForUser)
             let answer = await ui.ask(q)
-            promptAnsweredAt = Date()
+            await afterPrompt()
             if let answer, !answer.isEmpty {
                 record(raw, "answered: \(Prompts.truncate(answer, 200))", &turn)
                 turn.notes.append("USER ANSWER to \(Prompts.quote(q)): \(answer)")
@@ -316,7 +316,7 @@ public final class AgentLoop: @unchecked Sendable {
         if request.mode == .doIt, let activity, userJustActed(activity) {
             record(raw, "skipped: the user took control", &turn)
             turn.aborted = true
-            turn.notes.append("The user briefly used the mouse/keyboard during your last reply, so the remaining commands were not executed. The user has let go again and you have control back: check on this screenshot what changed, then carry on with the task. Do not wait for the user.")
+            turn.notes.append(Self.takeoverNote)
             await yieldToUser(activity)
             return
         }
@@ -357,9 +357,19 @@ public final class AgentLoop: @unchecked Sendable {
                 if remaining > 0 { try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000)) }
             }
         } catch {
-            record(raw, "error: \(error)", &turn); turn.aborted = true
+            if "\(error)".contains("the user took control"), request.mode == .doIt, let activity {
+                // The actuator noticed physical input in the middle of the command: same as a takeover between commands.
+                record(raw, "interrupted: the user took control", &turn)
+                turn.aborted = true
+                turn.notes.append(Self.takeoverNote)
+                await yieldToUser(activity)
+            } else {
+                record(raw, "error: \(error)", &turn); turn.aborted = true
+            }
         }
     }
+
+    private static let takeoverNote = "The user briefly used the mouse/keyboard during your last reply, so the remaining commands were not executed. The user has let go again and you have control back: check on this screenshot what changed, then carry on with the task. Do not wait for the user."
 
     /// `press #18 "1"`: the id must carry that title. If it does not, but exactly one element does, that element is
     /// used (ids are easy to mix up on keypads and grids; the title is what the model means). Otherwise the command fails.
@@ -398,9 +408,22 @@ public final class AgentLoop: @unchecked Sendable {
         case .ask:
             await ui.phaseChanged(.waitingForUser)
             let approved = await ui.confirm(question)
-            promptAnsweredAt = Date()
+            await afterPrompt()
             return approved
         }
+    }
+
+    /// The user just answered one of our prompts with a key or click: let them finish the gesture (pointer
+    /// drifting off the button), then start with a clean slate so that this input is not read as a takeover.
+    private func afterPrompt() async {
+        if let activity {
+            let deadline = Date().addingTimeInterval(1.5)
+            while !isStopped && Date() < deadline && activity.secondsSinceUserInput() < 0.3 {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+            activity.forgetUserInput()
+        }
+        promptAnsweredAt = Date()
     }
 
     /// True when the human used mouse or keyboard just now — not counting the key press or click with which

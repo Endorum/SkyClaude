@@ -7,7 +7,7 @@ public enum Prompts {
     COMMANDS (one per line, nothing else on the line)
     click X,Y            left click            double_click X,Y   triple_click X,Y   right_click X,Y
     move X,Y             move the pointer      drag X1,Y1 X2,Y2   press, drag, release
-    scroll X,Y DX,DY     scroll at a point, in lines; positive DY moves down the page, negative up
+    scroll X,Y DX,DY     scroll at a point, in lines (at most 50 per command); positive DY moves down the page, negative up
     type "text"          type text into the focused field (JSON string; \\n = Return, \\t = Tab)
     key COMBO            press a key or shortcut: return, tab, esc, space, delete, up, down, left, right, home, end, pageup, pagedown, f1..f12, or combos such as cmd+a, cmd+shift+t, opt+left
     press #ID "title"    activate an element from the ELEMENTS list without moving the pointer; repeat its title so a mixed-up id is caught
@@ -143,14 +143,15 @@ public enum Prompts {
         }
         for n in notes { out.append("NOTE: \(n)") }
         let o = observation
-        var screen = "SCREEN: \(int(o.screenSize.x))x\(int(o.screenSize.y)). Frontmost app: \(o.appName.isEmpty ? "unknown" : o.appName)"
+        var screen = "SCREEN: \(int(o.screenSize.x))x\(int(o.screenSize.y)). Frontmost app: \(o.appName.isEmpty ? "unknown" : truncate(o.appName, 60))"
         if !o.windowTitle.isEmpty { screen += " — window \(quote(truncate(o.windowTitle, 80)))" }
         screen += ". Pointer at \(int(o.cursor.x)),\(int(o.cursor.y))."
         if o.secureInputActive { screen += " A password field has keyboard focus." }
         out.append(screen)
         let els = selectElements(o.elements, max: maxElements)
         if els.isEmpty {
-            out.append("ELEMENTS: none available; go by the screenshot.")
+            out.append(o.frame == nil ? "ELEMENTS: none available and no screenshot this turn."
+                                      : "ELEMENTS: none available; go by the screenshot.")
         } else {
             out.append("ELEMENTS:")
             out.append(contentsOf: els.map(elementLine))

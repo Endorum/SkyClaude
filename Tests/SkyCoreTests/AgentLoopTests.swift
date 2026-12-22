@@ -367,7 +367,7 @@ private let passwordField = AXElementInfo(id: 2, role: "textfield", title: "Pass
         let live = LiveState(bundleID: "a", secureInputActive: true)
         #expect(policy.check(.key("tab"), observation: makeObservation(), live: live, mode: .doIt) == .allow)
         #expect(policy.check(.key("shift+tab"), observation: makeObservation(), live: live, mode: .doIt) == .allow)
-        for combo in ["cmd+v", "shift+p", "opt+2", "cmd+a"] {
+        for combo in ["cmd+v", "shift+p", "opt+2"] {
             if case .deny = policy.check(.key(combo), observation: makeObservation(), live: live, mode: .doIt) {} else { Issue.record("\(combo) must be denied") }
         }
         if case .deny = policy.check(.key("a"), observation: makeObservation(), live: live, mode: .doIt) {} else { Issue.record("expected deny") }
@@ -496,10 +496,11 @@ private let passwordField = AXElementInfo(id: 2, role: "textfield", title: "Pass
         let click = Command.click(Point(x: 10, y: 10), button: .left, count: 1)
         let hit = [HitInfo(bundleID: "com.example.app", role: "AXButton", title: "Senden")]
         if case .needsConfirm = policy.check(click, observation: makeObservation(), live: live, mode: .doIt, hits: hit) {} else { Issue.record("expected confirm") }
-        // the stale outline says "Send" there, but live it is a harmless label
         let harmless = [HitInfo(bundleID: "com.example.app", role: "AXStaticText", title: "Send")]
         let stale = makeObservation(elements: [AXElementInfo(id: 1, role: "button", title: "Send", frame: Rect(x: 0, y: 0, width: 50, height: 50))])
-        #expect(policy.check(click, observation: stale, live: live, mode: .doIt, hits: harmless) == .allow)
+        // either source saying "irreversible" is enough — a possibly stale outline costs one extra question at worst
+        if case .needsConfirm = policy.check(click, observation: stale, live: live, mode: .doIt, hits: harmless) {} else { Issue.record("expected confirm") }
+        #expect(policy.check(click, observation: makeObservation(), live: live, mode: .doIt, hits: harmless) == .allow)
     }
 
     @Test func oneConfirmationCoversOnlyOneIrreversibleAction() async {
@@ -557,5 +558,62 @@ private let passwordField = AXElementInfo(id: 2, role: "textfield", title: "Pass
         #expect(text.contains("#1 menuitem"))
         if case .deny = SafetyPolicy().check(.click(Point(x: .infinity, y: 1), button: .left, count: 1), observation: makeObservation(),
                                              live: live, mode: .doIt) {} else { Issue.record("expected deny") }
+    }
+}
+
+@Suite struct ReviewRoundTwoTests {
+    let policy = SafetyPolicy()
+
+    @Test func malformedConfirmStopsTheBatchInsteadOfBeingSkipped() async {
+        let rig = Rig(["confirm Send the mail now?\nclick 1,1\nlook", "fail"])
+        _ = await rig.run()
+        #expect(rig.actuator.performed.get().isEmpty)
+        #expect(rig.outcomes[0].contains("double quotes"))
+        #expect(rig.outcomes[1] == "click 1,1 -> skipped: not executed")
+    }
+
+    @Test func outlineStillTriggersConfirmationWhenTheHitTestLandsOnAnUntitledChild() {
+        let send = AXElementInfo(id: 3, role: "button", title: "Send", frame: Rect(x: 0, y: 0, width: 60, height: 20))
+        let v = policy.check(.click(Point(x: 10, y: 10), button: .left, count: 1), observation: makeObservation(elements: [send]),
+                             live: LiveState(bundleID: "com.example.app", secureInputActive: false), mode: .doIt,
+                             hits: [HitInfo(bundleID: "com.example.app", role: "AXImage", title: "")])
+        if case .needsConfirm = v {} else { Issue.record("expected confirm, got \(v)") }
+    }
+
+    @Test func passwordFieldAllowsShortcutsButNothingThatEntersText() {
+        let live = LiveState(bundleID: "com.example.app", secureInputActive: true)
+        for ok in ["cmd+l", "cmd+w", "cmd+t", "tab", "shift+tab", "return", "esc", "cmd+a"] {
+            #expect(policy.check(.key(ok), observation: makeObservation(), live: live, mode: .doIt) == .allow, "\(ok)")
+        }
+        for bad in ["a", "shift+p", "opt+2", "space", "cmd+v"] {
+            if case .deny = policy.check(.key(bad), observation: makeObservation(), live: live, mode: .doIt) {} else { Issue.record("\(bad) must be denied") }
+        }
+    }
+
+    @Test func takeoverRaisedByTheActuatorMidCommandYieldsAndInformsTheModel() async {
+        final class InterruptingActuator: Actuator, @unchecked Sendable {
+            let calls = Locked(0)
+            func perform(_ command: Command) async throws {
+                if calls.mutate({ c -> Int in c += 1; return c }) == 1 { throw ActionError("the user took control") }
+            }
+            func releaseAll() async {}
+        }
+        let rig = Rig(["drag 1,1 50,50\nclick 2,2\nlook", "done"])
+        rig.activity = FakeActivity([999])
+        let actuator = InterruptingActuator()
+        let loop = AgentLoop(perceiver: rig.perceiver, actuator: actuator, makeBrain: { _ in
+            let b = ScriptedBrain(["drag 1,1 50,50\nclick 2,2\nlook", "done"]); rig.brains.mutate { $0.append(b) }; return b
+        }, ui: rig.ui, activity: rig.activity, config: rig.config, onEvent: { e in rig.events.mutate { $0.append(e) } })
+        let r = await loop.run(TaskRequest(prompt: "x"), id: "t")
+        #expect(r.status == .done)
+        #expect(actuator.calls.get() == 1)
+        #expect(rig.outcomes[0] == "drag 1,1 50,50 -> interrupted: the user took control")
+        #expect(rig.events.get().contains { if case .userInterrupted = $0 { return true }; return false })
+        #expect(rig.message(0, 1).contains("you have control back"))
+    }
+
+    @Test func redactedTurnDoesNotPromiseAScreenshot() {
+        let text = Prompts.turnMessage(task: nil, results: [], notes: [], observation: makeObservation(withImage: false))
+        #expect(text.contains("no screenshot this turn"))
     }
 }

@@ -332,9 +332,9 @@ public extension Command {
         case "say":
             do { return .say(try a.quotedString()) } catch { throw unknown }
         case "confirm":
-            do { return .confirm(try a.quotedString()) } catch { throw unknown }
+            return .confirm(try a.quotedString())       // a malformed confirm must stop the batch, never be skipped
         case "ask":
-            do { return .ask(try a.quotedString()) } catch { throw unknown }
+            return .ask(try a.quotedString())       // a malformed ask must stop the batch, never be skipped
         case "look":
             try a.end(); return .look
         case "done":

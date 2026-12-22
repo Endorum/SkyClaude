@@ -261,6 +261,12 @@ public protocol UserActivitySource: AnyObject, Sendable {
     func secondsSinceUserInput() -> Double
     /// Tell the monitor that synthetic input is being generated now (so it is not mistaken for the user).
     func noteSyntheticInput()
+    /// Forget physical input seen so far (used after the user answered one of our own prompts).
+    func forgetUserInput()
+}
+
+public extension UserActivitySource {
+    func forgetUserInput() {}
 }
 
 // MARK: - Tasks

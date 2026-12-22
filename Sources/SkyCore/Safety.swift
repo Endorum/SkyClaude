@@ -146,10 +146,16 @@ public struct SafetyPolicy: Sendable {
                 return .deny("a password field is focused; SkyClaude never types secrets. Ask the user to enter it")
             }
         case .key(let combo):
-            // In a password field only named keys (tab, return, esc, arrows, …) are allowed: any combo whose key is a
-            // character could type (shift+p, opt+2) or paste (cmd+v) a secret.
-            if live.secureInputActive, !KeyNames.named.contains(combo.split(separator: "+").last.map(String.init) ?? "") {
-                return .deny("a password field is focused; SkyClaude never types secrets. Ask the user to enter it")
+            // In a password field: navigation keys and ordinary shortcuts (cmd+l, cmd+w, …) are fine, anything
+            // that could put characters into the field is not — bare or shift/option characters, space, paste.
+            if live.secureInputActive {
+                let parts = combo.split(separator: "+").map(String.init)
+                let key = parts.last ?? ""
+                let command = parts.contains("cmd") || parts.contains("ctrl")
+                let typesText = (!KeyNames.named.contains(key) || key == "space") && !command
+                if typesText || combo == "cmd+v" {
+                    return .deny("a password field is focused and this key would enter text into it; SkyClaude never types secrets. Ask the user to enter it")
+                }
             }
         case .set(let id, _):
             guard let el = observation.element(id) else { return .deny("no element #\(id) in the current outline") }
@@ -173,8 +179,10 @@ public struct SafetyPolicy: Sendable {
         case .click(let p, let button, _):
             guard button == .left else { return nil }
             // Prefer the live hit-test: the turn's outline can be stale and only covers the frontmost window.
-            if let hit = hits.first ?? nil {
-                return ["button", "menuitem", "link"].contains(hit.shortRole) && isSensitive(hit.title) ? hit.title : nil
+            // Ask both the live hit-test and the turn's outline; either one saying "irreversible" is enough.
+            // (The hit-test can land on an untitled child of the button; the outline can be stale.)
+            if let hit = hits.first ?? nil, ["button", "menuitem", "link"].contains(hit.shortRole), isSensitive(hit.title) {
+                return hit.title
             }
             target = observation.element(at: p)
         case .press(let id):

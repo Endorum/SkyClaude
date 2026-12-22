@@ -112,6 +112,8 @@ final class FakeActivity: UserActivitySource, @unchecked Sendable {
     init(_ answers: [Double]) { self.answers = Locked(answers) }
     func secondsSinceUserInput() -> Double { answers.mutate { $0.count > 1 ? $0.removeFirst() : ($0.first ?? 999) } }
     func noteSyntheticInput() { synthetic.mutate { $0 += 1 } }
+    let forgotten = Locked(0)
+    func forgetUserInput() { forgotten.mutate { $0 += 1 }; answers.set([999]) }
 }
 
 /// Bundles the fakes and builds an AgentLoop around them.

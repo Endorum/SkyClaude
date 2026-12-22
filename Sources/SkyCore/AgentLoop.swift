@@ -19,6 +19,8 @@ public struct AgentConfig: Sendable {
     public var maxStallTurns: Int = 3
     /// Guide mode: how long to wait for the user to perform a step.
     public var guideWaitSeconds: Double = 45
+    /// Guide mode: the user's step counts as finished once their input has paused this long.
+    public var guideUserPause: Double = 0.9
     /// Consecutive brain failures tolerated before the task fails.
     public var maxBrainFailures: Int = 2
     /// Silence limits for a model reply: before its first token, and between tokens.
@@ -386,20 +388,22 @@ public final class AgentLoop: @unchecked Sendable {
         }
     }
 
-    /// Guide mode: wait until the user did something that changed the screen. False on timeout.
+    /// Guide mode: wait until the user has performed a step. False on timeout.
+    /// With an activity source the signal is the user's own input followed by a short pause (small visual
+    /// effects such as a changed status line are below the screen-change threshold, so pixels alone are not
+    /// reliable). Without one, any screen change counts.
     private func waitForUserStep() async -> Bool {
-        let deadline = Date().addingTimeInterval(config.guideWaitSeconds)
+        let started = Date()
+        let deadline = started.addingTimeInterval(config.guideWaitSeconds)
         while Date() < deadline && !isStopped {
-            let slice = min(1.0, max(0.05, deadline.timeIntervalSinceNow))
-            if await perceiver.waitForChange(timeout: slice) {
-                guard let activity else { return true }
-                if activity.secondsSinceUserInput() < 3 {
-                    // let the user finish the gesture
-                    while !isStopped && activity.secondsSinceUserInput() < 0.6 {
-                        try? await Task.sleep(nanoseconds: 100_000_000)
-                    }
-                    return true
-                }
+            if let activity {
+                let sinceInput = activity.secondsSinceUserInput()
+                let inputDuringWait = sinceInput < Date().timeIntervalSince(started)
+                if inputDuringWait && sinceInput >= config.guideUserPause { return true }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            } else {
+                let slice = min(1.0, max(0.05, deadline.timeIntervalSinceNow))
+                if await perceiver.waitForChange(timeout: slice) { return true }
             }
         }
         return false

@@ -295,6 +295,18 @@ private let passwordField = AXElementInfo(id: 2, role: "textfield", title: "Pass
         #expect(rig.ui.phases.get().contains(.waitingForUser))
     }
 
+    @Test func guideModeAdvancesOnUserInputEvenWithoutVisibleChange() async {
+        let rig = Rig(["circle 1,1 5\nlook", "clear\ndone \"ok\""])
+        rig.perceiver.defaultChange.set(false)                 // nothing the change detector would notice
+        rig.activity = FakeActivity([999, 0.0, 0.2])          // no input yet, then input, then a short pause
+        rig.config.guideUserPause = 0.1
+        rig.config.guideWaitSeconds = 5
+        let r = await rig.run(TaskRequest(prompt: "how", mode: .guide))
+        #expect(r.status == .done)
+        #expect(r.turns == 2)
+        #expect(r.seconds < 3)
+    }
+
     @Test func guideModeEndsAfterTwoIdleWaits() async {
         let rig = Rig(Array(repeating: "circle 1,1 5\nlook", count: 5))
         rig.perceiver.defaultChange.set(false)

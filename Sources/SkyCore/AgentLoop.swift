@@ -4,6 +4,8 @@ public struct AgentConfig: Sendable {
     /// After each executed action: wait until the screen is quiet for this long (bounded by the timeout).
     public var actionSettleQuiet: Double = 0.08
     public var actionSettleTimeout: Double = 0.35
+    /// Minimum pause after a click, key press or element action before the next command runs.
+    public var minFocusGap: Double = 0.18
     /// Between turns, before the next frame is taken.
     public var turnSettleQuiet: Double = 0.15
     public var turnSettleTimeout: Double = 1.5
@@ -332,7 +334,15 @@ public final class AgentLoop: @unchecked Sendable {
             try await actuator.perform(command)
             record(raw, "ok", &turn)
             turn.actions += 1
+            let performed = Date()
             await perceiver.waitForSettle(quiet: config.actionSettleQuiet, timeout: config.actionSettleTimeout)
+            // Apps need a moment to move keyboard focus after a click or key press (Finder's inline rename field,
+            // sheets, menus). That is often too small to register as a screen change, so keep a minimum gap
+            // before the next command; otherwise text typed right after lands in the old focus.
+            if command.changesFocus {
+                let remaining = config.minFocusGap - Date().timeIntervalSince(performed)
+                if remaining > 0 { try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000)) }
+            }
         } catch {
             record(raw, "error: \(error)", &turn); turn.aborted = true
         }
@@ -407,6 +417,16 @@ public final class AgentLoop: @unchecked Sendable {
             }
         }
         return false
+    }
+}
+
+extension Command {
+    /// Commands after which the app may move keyboard focus.
+    var changesFocus: Bool {
+        switch self {
+        case .click, .key, .press, .focus, .openApp, .openURL: return true
+        default: return false
+        }
     }
 }
 

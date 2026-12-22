@@ -129,7 +129,7 @@ final class Rig: @unchecked Sendable {
     init(_ scripts: [String]..., observation: Observation = makeObservation()) {
         self.scripts = Locked(scripts)
         self.perceiver = FakePerceiver(observation)
-        config.actionSettleTimeout = 0; config.turnSettleTimeout = 0
+        config.actionSettleTimeout = 0; config.turnSettleTimeout = 0; config.minFocusGap = 0
         config.userQuietSeconds = 0.05; config.guideWaitSeconds = 0.2
     }
 

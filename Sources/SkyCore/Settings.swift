@@ -26,13 +26,22 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var speed: ActionSpeed = .balanced
     public var showEdgeGlow: Bool = true
     public var speakReplies: Bool = false
+    /// Local voice input in the launcher (microphone button, hold right Option to talk).
+    public var voiceEnabled: Bool = true
+    /// Submit the task right away when push-to-talk is released and something was understood.
+    public var voiceAutoSubmit: Bool = true
+    /// "auto", "de" or "en".
+    public var voiceLanguage: String = "auto"
     /// Where the user dragged the status pill (top-centre of the pill, top-left screen coordinates). nil = default spot.
     public var pillPosition: Point?
+
+    public static let voiceLanguages = ["auto", "de", "en"]
 
     public init() {}
 
     private enum Key: String, CodingKey {
         case hotkey, stopHotkey, defaultMode, defaultModel, confirmMode, countdownSeconds, speed, showEdgeGlow, speakReplies, pillPosition
+        case voiceEnabled, voiceAutoSubmit, voiceLanguage
     }
 
     public init(from decoder: Decoder) throws {
@@ -48,6 +57,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
         speed = value(.speed, d.speed)
         showEdgeGlow = value(.showEdgeGlow, d.showEdgeGlow)
         speakReplies = value(.speakReplies, d.speakReplies)
+        voiceEnabled = value(.voiceEnabled, d.voiceEnabled)
+        voiceAutoSubmit = value(.voiceAutoSubmit, d.voiceAutoSubmit)
+        voiceLanguage = value(.voiceLanguage, d.voiceLanguage)
         pillPosition = (try? c.decodeIfPresent(Point.self, forKey: .pillPosition)) ?? nil
         normalize()
     }
@@ -60,6 +72,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         if defaultModel.trimmingCharacters(in: .whitespaces).isEmpty { defaultModel = d.defaultModel }
         if !countdownSeconds.isFinite { countdownSeconds = d.countdownSeconds }
         countdownSeconds = min(max(countdownSeconds, 1), 30)
+        voiceLanguage = voiceLanguage.lowercased()
+        if !AppSettings.voiceLanguages.contains(voiceLanguage) { voiceLanguage = d.voiceLanguage }
     }
 
     public enum LoadOutcome: Equatable, Sendable { case loaded, created, replacedInvalid }
@@ -87,5 +101,70 @@ public struct AppSettings: Codable, Equatable, Sendable {
         let e = JSONEncoder()
         e.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         try e.encode(self).write(to: url, options: .atomic)
+    }
+}
+
+// MARK: - Voice trigger
+
+/// Decides what the launcher's voice controls do. Two ways to talk: hold a key (push-to-talk: listening starts once
+/// the key has been down for `holdThreshold`, releasing finishes and may submit) or click the microphone (toggle:
+/// the transcript is left in the field for editing).
+public struct VoiceTrigger: Equatable, Sendable {
+    public enum Source: Equatable, Sendable { case hold, toggle }
+    public enum Action: Equatable, Sendable {
+        case none
+        case start
+        /// Stop recording and transcribe. `submit`: run the task without further input if text came back.
+        case finish(submit: Bool)
+        case cancel
+    }
+
+    public var holdThreshold: Double
+    /// How the current recording was started; nil when not recording.
+    public private(set) var active: Source?
+    private var keyDownAt: Double?
+
+    public init(holdThreshold: Double = 0.25) { self.holdThreshold = holdThreshold }
+
+    /// The push-to-talk key went down. The caller checks back with `holdElapsed` after `holdThreshold`.
+    public mutating func keyDown(at time: Double) {
+        if keyDownAt == nil { keyDownAt = time }
+    }
+
+    /// Called `holdThreshold` after `keyDown`: starts listening if the key is still held and nothing is recording.
+    public mutating func holdElapsed(at time: Double) -> Action {
+        guard let down = keyDownAt, time - down >= holdThreshold - 0.001, active == nil else { return .none }
+        active = .hold
+        return .start
+    }
+
+    /// The key was released: a short tap does nothing, a hold finishes the recording.
+    public mutating func keyUp(at time: Double, autoSubmit: Bool) -> Action {
+        keyDownAt = nil
+        guard active == .hold else { return .none }
+        active = nil
+        return .finish(submit: autoSubmit)
+    }
+
+    /// The microphone button was clicked.
+    public mutating func toggle() -> Action {
+        if active != nil { active = nil; keyDownAt = nil; return .finish(submit: false) }
+        active = .toggle
+        return .start
+    }
+
+    /// The recorder heard the end of the utterance (or hit its time limit).
+    public mutating func autoStop(autoSubmit: Bool) -> Action {
+        guard let source = active else { return .none }
+        active = nil
+        return .finish(submit: source == .hold && autoSubmit)
+    }
+
+    /// Esc, an error, or the launcher closing.
+    public mutating func cancel() -> Action {
+        keyDownAt = nil
+        guard active != nil else { return .none }
+        active = nil
+        return .cancel
     }
 }

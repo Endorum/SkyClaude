@@ -163,6 +163,19 @@ private func parse(_ args: String...) throws -> CLICommand { try CLIParser.parse
         #expect(AppSettings.load(from: url).outcome == .loaded)
     }
 
+    @Test func voiceSettingsDefaultsAndTolerance() throws {
+        let d = AppSettings()
+        #expect(d.voiceEnabled && d.voiceAutoSubmit && d.voiceLanguage == "auto" && !d.speakReplies)
+        let s = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"voiceEnabled": false, "voiceAutoSubmit": false, "voiceLanguage": "DE", "speakReplies": true}"#.utf8))
+        #expect(!s.voiceEnabled && !s.voiceAutoSubmit && s.voiceLanguage == "de" && s.speakReplies)
+        let bad = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"voiceLanguage": "klingon", "voiceEnabled": "yes"}"#.utf8))
+        #expect(bad.voiceLanguage == "auto" && bad.voiceEnabled)
+        let url = tempFile(); defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        var w = AppSettings(); w.voiceLanguage = "en"; w.voiceAutoSubmit = false
+        try w.save(to: url)
+        #expect(AppSettings.load(from: url).settings == w)
+    }
+
     @Test func speedFactors() {
         #expect(ActionSpeed.deliberate.factor == 0.5 && ActionSpeed.balanced.factor == 1 && ActionSpeed.fast.factor == 2)
     }
@@ -277,5 +290,76 @@ private func parse(_ args: String...) throws -> CLICommand { try CLIParser.parse
     @Test func fullScreenTargetStillYieldsAnOnScreenSpot() {
         let p = OverlayGeometry.labelOrigin(size: size, target: screen, screen: screen)
         #expect(inside(p))
+    }
+}
+
+@Suite struct VoiceTriggerTests {
+    @Test func holdingStartsAfterTheThresholdAndReleaseSubmits() {
+        var t = VoiceTrigger()
+        t.keyDown(at: 10)
+        #expect(t.holdElapsed(at: 10.1) == .none)                 // too early
+        #expect(t.holdElapsed(at: 10.25) == .start)
+        #expect(t.active == .hold)
+        #expect(t.holdElapsed(at: 10.5) == .none)                 // already listening
+        #expect(t.keyUp(at: 12, autoSubmit: true) == .finish(submit: true))
+        #expect(t.active == nil)
+    }
+
+    @Test func autoSubmitSettingIsHonoured() {
+        var t = VoiceTrigger()
+        t.keyDown(at: 0); _ = t.holdElapsed(at: 0.3)
+        #expect(t.keyUp(at: 1, autoSubmit: false) == .finish(submit: false))
+    }
+
+    @Test func aShortTapDoesNothing() {
+        var t = VoiceTrigger()
+        t.keyDown(at: 5)
+        #expect(t.keyUp(at: 5.1, autoSubmit: true) == .none)
+        #expect(t.holdElapsed(at: 5.25) == .none)                 // the timer fires after the release
+        #expect(t.active == nil)
+    }
+
+    @Test func keyRepeatDoesNotRestartTheHold() {
+        var t = VoiceTrigger()
+        t.keyDown(at: 1); t.keyDown(at: 1.2)
+        #expect(t.holdElapsed(at: 1.25) == .start)
+    }
+
+    @Test func clickingTogglesAndNeverSubmits() {
+        var t = VoiceTrigger()
+        #expect(t.toggle() == .start)
+        #expect(t.active == .toggle)
+        #expect(t.toggle() == .finish(submit: false))
+        #expect(t.active == nil)
+    }
+
+    @Test func holdWhileToggleRecordingIsIgnored() {
+        var t = VoiceTrigger()
+        _ = t.toggle()
+        t.keyDown(at: 0)
+        #expect(t.holdElapsed(at: 0.3) == .none)
+        #expect(t.keyUp(at: 1, autoSubmit: true) == .none)
+        #expect(t.active == .toggle)
+    }
+
+    @Test func autoStopFinishesAndSubmitsOnlyForPushToTalk() {
+        var t = VoiceTrigger()
+        t.keyDown(at: 0); _ = t.holdElapsed(at: 0.3)
+        #expect(t.autoStop(autoSubmit: true) == .finish(submit: true))
+        #expect(t.keyUp(at: 5, autoSubmit: true) == .none)        // the later release must not finish twice
+        _ = t.toggle()
+        #expect(t.autoStop(autoSubmit: true) == .finish(submit: false))
+        #expect(t.autoStop(autoSubmit: true) == .none)
+    }
+
+    @Test func cancelStopsARecordingOnce() {
+        var t = VoiceTrigger()
+        #expect(t.cancel() == .none)
+        _ = t.toggle()
+        #expect(t.cancel() == .cancel)
+        #expect(t.cancel() == .none)
+        t.keyDown(at: 0)
+        _ = t.cancel()
+        #expect(t.holdElapsed(at: 0.3) == .none)                  // a pending hold is forgotten too
     }
 }

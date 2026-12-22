@@ -15,6 +15,8 @@ struct LaunchOptions {
     var logLevel: Log.Level = .info
     /// Hidden: force the UI appearance ("light" / "dark") without touching the system setting.
     var appearance: String?
+    /// Hidden: make the demo voice service fail ("denied" = microphone denied, "missing" = whisper not installed).
+    var demoVoice: String?
 
     struct UsageError: Error, CustomStringConvertible {
         var description: String
@@ -46,6 +48,10 @@ struct LaunchOptions {
                 let v = try value(a)
                 guard ["light", "dark"].contains(v) else { throw UsageError(description: "--appearance must be light or dark") }
                 o.appearance = v
+            case "--demo-voice":
+                let v = try value(a)
+                guard ["ok", "denied", "missing"].contains(v) else { throw UsageError(description: "--demo-voice must be ok, denied or missing") }
+                o.demoVoice = v
             case "--log-level":
                 let v = try value(a)
                 guard let l = Log.Level(name: v) else { throw UsageError(description: "unknown log level: \(v)") }

@@ -144,7 +144,7 @@ final class OverlayController: NSObject {
     func endTask() {
         shapes = []
         canvases.forEach { $0.clearShapes() }
-        hideCursor(after: 0.6)
+        hideCursor(after: 0)                 // the halo fades as the result pill appears
         setControl(nil)
     }
 

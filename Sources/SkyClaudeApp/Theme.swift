@@ -46,6 +46,19 @@ enum Strings {
     static var hintRun: String { t("run", "starten") }
     static var hintHistory: String { t("history", "Verlauf") }
 
+    static var listening: String { t("Listening…", "Ich höre zu…") }
+    static var transcribing: String { t("Transcribing…", "Schreibe mit…") }
+    static var voiceStart: String { t("Dictate (or hold right ⌥)", "Diktieren (oder rechte ⌥ halten)") }
+    static var voiceStop: String { t("Stop listening", "Zuhören beenden") }
+    static var voiceNothingHeard: String { t("I didn't catch anything.", "Ich habe nichts verstanden.") }
+    static var hintTalk: String { t("talk", "sprechen") }
+    static var menuVoice: String { t("Voice", "Sprache") }
+    static var menuVoiceEnabled: String { t("Voice Input", "Spracheingabe") }
+    static var menuVoiceAutoSubmit: String { t("Run When I Release the Key", "Beim Loslassen der Taste starten") }
+    static var menuVoiceLanguage: String { t("Language", "Sprache") }
+    static var menuVoiceAuto: String { t("Automatic", "Automatisch") }
+    static var menuSpeakReplies: String { t("Speak Replies", "Antworten vorlesen") }
+
     static var thinking: String { t("Thinking…", "Denke nach…") }
     static var looking: String { t("Looking at the screen", "Sehe auf den Bildschirm") }
     static var working: String { t("Working…", "Arbeite…") }
@@ -157,6 +170,27 @@ final class KeyPanel: NSPanel {
         p.isMovable = false
         p.becomesKeyOnlyIfNeeded = false
         return p
+    }
+}
+
+/// Standard editing shortcuts for text fields in our panels. An accessory app has no Edit menu, so ⌘A/⌘C/⌘V/⌘X/⌘Z
+/// would otherwise do nothing.
+enum EditShortcuts {
+    /// True when the event was an editing shortcut and has been carried out.
+    @MainActor static func handle(_ event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        guard flags == [.command] || flags == [.command, .shift], let key = event.charactersIgnoringModifiers?.lowercased() else { return false }
+        let action: Selector
+        switch (key, flags.contains(.shift)) {
+        case ("a", false): action = #selector(NSText.selectAll(_:))
+        case ("c", false): action = #selector(NSText.copy(_:))
+        case ("v", false): action = #selector(NSText.paste(_:))
+        case ("x", false): action = #selector(NSText.cut(_:))
+        case ("z", false): action = Selector(("undo:"))
+        case ("z", true): action = Selector(("redo:"))
+        default: return false
+        }
+        return NSApp.sendAction(action, to: nil, from: nil)
     }
 }
 

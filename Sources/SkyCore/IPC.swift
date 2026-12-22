@@ -101,6 +101,23 @@ public struct IPCActOutcome: Codable, Equatable, Sendable {
     public var isOK: Bool { outcome == "ok" || outcome.hasPrefix("ok:") }
 }
 
+/// Voice input as the app sees it (status only; reading it never asks for the microphone).
+public struct IPCVoiceDiagnostics: Codable, Equatable, Sendable {
+    public var enabled: Bool
+    public var available: Bool
+    public var reason: String
+    public var binary: String?
+    public var model: String
+    public var modelPresent: Bool
+    public var microphone: String           // "authorized" | "denied" | "restricted" | "not determined" | "simulated"
+    public var language: String
+    public init(enabled: Bool, available: Bool, reason: String, binary: String?, model: String, modelPresent: Bool,
+                microphone: String, language: String) {
+        self.enabled = enabled; self.available = available; self.reason = reason; self.binary = binary
+        self.model = model; self.modelPresent = modelPresent; self.microphone = microphone; self.language = language
+    }
+}
+
 /// State of the app process, for `skyclaude doctor`.
 public struct IPCDiagnostics: Codable, Equatable, Sendable {
     public var platform: String                 // "mac" | "demo"
@@ -112,6 +129,7 @@ public struct IPCDiagnostics: Codable, Equatable, Sendable {
     public var configPath: String
     public var logPath: String
     public var dataDirectory: String
+    public var voice: IPCVoiceDiagnostics?
     public init(platform: String, accessibility: Bool?, screenRecording: Bool?, postEvent: Bool?, hotkey: String,
                 hotkeyRegistered: Bool, configPath: String, logPath: String, dataDirectory: String) {
         self.platform = platform; self.accessibility = accessibility; self.screenRecording = screenRecording

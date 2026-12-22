@@ -111,8 +111,20 @@ enum Doctor {
             permission(d.screenRecording, "Screen Recording")
             permission(d.postEvent, "Input control")
             row(d.hotkeyRegistered, "Hotkey", KeyDisplay.symbols(d.hotkey) + (d.hotkeyRegistered ? " registered" : " not registered (in use by another app, or disabled)"))
+            if let v = d.voice {
+                if !v.enabled {
+                    row(nil, "Voice", "turned off in settings")
+                } else if v.available {
+                    let mic = v.microphone == "not determined" ? "microphone not asked yet (macOS asks on first use)"
+                        : v.microphone == "authorized" ? "microphone allowed" : "microphone \(v.microphone)"
+                    row(["denied", "restricted"].contains(v.microphone) ? false : true, "Voice",
+                        "\(v.binary ?? "whisper") · \((v.model as NSString).lastPathComponent) · \(mic)")
+                } else {
+                    row(false, "Voice", v.reason)
+                }
+            }
         } else {
-            for name in ["Accessibility", "Screen Recording", "Input control", "Hotkey"] { row(nil, name, "unknown while the app is not running") }
+            for name in ["Accessibility", "Screen Recording", "Input control", "Hotkey", "Voice"] { row(nil, name, "unknown while the app is not running") }
         }
         row(FileManager.default.fileExists(atPath: r.configPath) ? true : nil, "Config", r.configPath)
         row(FileManager.default.fileExists(atPath: r.logPath) ? true : nil, "Log", r.logPath)

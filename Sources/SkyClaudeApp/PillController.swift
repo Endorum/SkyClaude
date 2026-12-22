@@ -288,7 +288,7 @@ final class PillController: NSObject {
             if composing { return false }
             if isReturn { submitAnswer(); return true }
             if event.keyCode == 53 { resolveAsk(nil); return true }
-            return false
+            return EditShortcuts.handle(event)
         case nil:
             guard model.stopFocused else { return false }
             if isReturn || event.keyCode == 49 { onStop?(); releaseStopFocus(); return true }       // Return, Space

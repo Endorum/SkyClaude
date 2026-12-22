@@ -1,5 +1,6 @@
 import AppKit
 import SkyCore
+import SkyMac
 
 /// Owns the services, the one running task, and the UI. Implements `AgentUI` by forwarding to the views.
 @MainActor
@@ -21,6 +22,8 @@ final class AppController: NSObject, NSApplicationDelegate, AgentUI {
     var actObservation: Observation?
     var directActionRunning = false
     private var stopHotkeyActive = false
+    private var voice: VoiceService?
+    private lazy var speaker = Speaker()
 
     private(set) var launcher: LauncherController!
     private(set) var pill: PillController!
@@ -87,6 +90,9 @@ final class AppController: NSObject, NSApplicationDelegate, AgentUI {
         launcher.onSubmit = { [weak self] prompt, mode, model in self?.submitFromLauncher(prompt: prompt, mode: mode, model: model) }
         launcher.onConfigure = { [weak self] mode, model in self?.prewarm(mode: mode, model: model) }
         launcher.onDismiss = { [weak self] in self?.pool.discard() }
+        launcher.settings = { [weak self] in self?.settings ?? AppSettings() }
+        voice = makeVoiceService()
+        launcher.voice = voice
         statusItem = StatusItemController(app: self)
         overlay.onWindowsChanged = { [weak self] in
             guard let platform = self?.platform else { return }
@@ -117,8 +123,26 @@ final class AppController: NSObject, NSApplicationDelegate, AgentUI {
         }
     }
 
+    private func makeVoiceService() -> VoiceService {
+        if isDemo {
+            let demo = DemoVoiceService()
+            demo.failsToStart = options.demoVoice == "denied"
+            demo.unavailable = options.demoVoice == "missing"
+            return demo
+        }
+        return WhisperVoiceService(language: settings.voiceLanguage)
+    }
+
+    /// Reads replies aloud when the user turned that on.
+    private func speak(_ text: String) {
+        guard settings.speakReplies, !text.isEmpty else { return }
+        speaker.speak(text)
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         current?.loop.stop()
+        voice?.shutdown()
+        if settings.speakReplies { speaker.stop() }
         pool.discard()
         ipc?.stop()
         Log.info("SkyClaude quitting")
@@ -161,6 +185,13 @@ final class AppController: NSObject, NSApplicationDelegate, AgentUI {
         do { try new.save(to: options.configURL) } catch { Log.error("could not save settings: \(error)") }
         platform.speed = new.speed.factor
         overlay.glowEnabled = new.showEdgeGlow
+        if new.voiceLanguage != old.voiceLanguage {
+            voice?.shutdown()
+            voice = makeVoiceService()
+            launcher.voice = voice
+        }
+        if !new.voiceEnabled, old.voiceEnabled { voice?.shutdown() }       // gives the speech model's memory back
+        if !new.speakReplies, old.speakReplies { speaker.stop() }
         if new.hotkey != old.hotkey, !options.noHotkey {
             platform.unregisterHotkey(old.hotkey)
             registerMainHotkey()
@@ -303,6 +334,7 @@ final class AppController: NSObject, NSApplicationDelegate, AgentUI {
         pill.cancelPrompts()
         pill.finish(result)
         overlay.endTask()
+        if result.status != .stopped { speak(result.summary) }
         setPhase(.idle)
         statusItem.refresh()
     }
@@ -366,6 +398,7 @@ final class AppController: NSObject, NSApplicationDelegate, AgentUI {
 
     func say(_ text: String) async {
         pill.say(text)
+        speak(text)
     }
 
     func confirm(_ question: String) async -> Bool {
@@ -399,9 +432,11 @@ final class AppController: NSObject, NSApplicationDelegate, AgentUI {
 
     func diagnostics() -> IPCDiagnostics {
         let p = platform.permissions()
-        return IPCDiagnostics(platform: platform.name, accessibility: p.accessibility, screenRecording: p.screenRecording,
-                              postEvent: p.postEvent, hotkey: settings.hotkey, hotkeyRegistered: hotkeyRegistered,
-                              configPath: options.configURL.path, logPath: options.logURL.path,
-                              dataDirectory: options.dataDir.path)
+        var d = IPCDiagnostics(platform: platform.name, accessibility: p.accessibility, screenRecording: p.screenRecording,
+                               postEvent: p.postEvent, hotkey: settings.hotkey, hotkeyRegistered: hotkeyRegistered,
+                               configPath: options.configURL.path, logPath: options.logURL.path,
+                               dataDirectory: options.dataDir.path)
+        d.voice = voice?.diagnostics(enabled: settings.voiceEnabled)
+        return d
     }
 }

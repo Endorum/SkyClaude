@@ -102,6 +102,25 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         choice(sub, Strings.menuSpeed, [(Strings.speedDeliberate, ActionSpeed.deliberate.rawValue, s.speed == .deliberate),
                                         (Strings.speedBalanced, ActionSpeed.balanced.rawValue, s.speed == .balanced),
                                         (Strings.speedFast, ActionSpeed.fast.rawValue, s.speed == .fast)], #selector(setSpeed(_:)))
+        let voiceItem = NSMenuItem(title: Strings.menuVoice, action: nil, keyEquivalent: "")
+        let voiceMenu = NSMenu()
+        voiceMenu.autoenablesItems = false
+        func toggle(_ title: String, _ on: Bool, _ action: Selector, enabled: Bool = true) {
+            let entry = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            entry.target = self
+            entry.state = on ? .on : .off
+            entry.isEnabled = enabled
+            voiceMenu.addItem(entry)
+        }
+        toggle(Strings.menuVoiceEnabled, s.voiceEnabled, #selector(toggleVoice))
+        toggle(Strings.menuVoiceAutoSubmit, s.voiceAutoSubmit, #selector(toggleVoiceAutoSubmit), enabled: s.voiceEnabled)
+        choice(voiceMenu, Strings.menuVoiceLanguage, [(Strings.menuVoiceAuto, "auto", s.voiceLanguage == "auto"),
+                                                      ("Deutsch", "de", s.voiceLanguage == "de"),
+                                                      ("English", "en", s.voiceLanguage == "en")], #selector(setVoiceLanguage(_:)))
+        voiceMenu.addItem(.separator())
+        toggle(Strings.menuSpeakReplies, s.speakReplies, #selector(toggleSpeakReplies))
+        voiceItem.submenu = voiceMenu
+        sub.addItem(voiceItem)
         sub.addItem(.separator())
         let glow = NSMenuItem(title: Strings.menuEdgeGlow, action: #selector(toggleGlow), keyEquivalent: "")
         glow.target = self
@@ -178,6 +197,14 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     @objc private func logsAction() { app.openLogsFolder() }
     @objc private func quitAction() { NSApp.terminate(nil) }
     @objc private func toggleGlow() { app.updateSettings { $0.showEdgeGlow.toggle() } }
+
+    @objc private func toggleVoice() { app.updateSettings { $0.voiceEnabled.toggle() } }
+    @objc private func toggleVoiceAutoSubmit() { app.updateSettings { $0.voiceAutoSubmit.toggle() } }
+    @objc private func toggleSpeakReplies() { app.updateSettings { $0.speakReplies.toggle() } }
+    @objc private func setVoiceLanguage(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String else { return }
+        app.updateSettings { $0.voiceLanguage = raw }
+    }
 
     @objc private func revealAction(_ sender: NSMenuItem) {
         if let id = sender.representedObject as? String { app.revealTask(id) }

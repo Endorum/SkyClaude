@@ -8,40 +8,42 @@ Every number here comes from a run on the real desktop; nothing is estimated.
 
 | Layer | What | Where | Result |
 |---|---|---|---|
-| Unit | DSL parser, safety policy, prompts, agent loop with fakes, Claude stream parser (recorded fixtures), task store, IPC, CLI parsing, settings | `./scripts/test.sh` | 177 tests pass |
+| Unit | DSL parser, safety policy, prompts, agent loop with fakes, Claude stream parser (recorded fixtures), task store, IPC, CLI parsing, settings | `./scripts/test.sh` | 251 tests pass (210 SkyCore, 41 SkyMac) |
 | Integration, no model | every actuator primitive and the perceiver against SkyTestBench (clicks, drag, scroll, unicode typing, layout-aware shortcuts, AX press/set, secure field, capture size, change detection, synthetic vs physical input) | `bash tests/integration/run.sh` | 31/31 checks pass |
-| End-to-end, with model | 18 tasks in plain language against SkyTestBench, TextEdit, Calculator, Finder, System Settings and a web form in Safari; outcome checked objectively (bench state file, file system, clipboard, HTTP POST body) — never the agent's own claim | `python3 tests/e2e/run.py -n 3` | 54/54 pass (final run) |
+| End-to-end, with model | 19 tasks in plain language against SkyTestBench, TextEdit, Calculator, Finder, System Settings and a web form in Safari; outcome checked objectively (bench state file, file system, clipboard, HTTP POST body) — never the agent's own claim | `python3 tests/e2e/run.py -n 3` | 57/57 pass (final run) |
 | UI path | launcher via hotkey, pill states, confirm (strict and countdown), ask, stop (button, hotkey, Esc Esc), busy error, guide overlay position | driven with synthetic input and screenshots | verified, see `docs/screenshots/` |
 | Human in the loop | user grabs the mouse mid-task; Esc Esc; guide step performed by the "user" — simulated with untagged events that the input monitor cannot tell from a person | manual scripts | all three behave as designed |
 | Claude Code skill | a fresh `claude -p` session, given only a plain request, finds the skill, delegates to `skyclaude run`, and verifies with `skyclaude observe` | one run | task done in 13 s wall time (4.4 s inside SkyClaude) |
 
-## End-to-end results (Haiku, final build, 3 runs each)
+## End-to-end results (Haiku, final build after the code-review fixes, 3 runs each)
 
 | Scenario | Pass | Avg time | Avg turns |
 |---|---|---|---|
-| Click a named button | 3/3 | 2.3 s | 2.0 |
-| Type into a field | 3/3 | 2.3 s | 2.0 |
-| Type German text with umlauts, dash and € | 3/3 | 3.0 s | 2.0 |
-| Checkbox + popup menu + button | 3/3 | 6.3 s | 5.0 |
-| Scroll a list and select row 42 | 3/3 | 4.7 s | 4.0 |
-| Two-line note | 3/3 | 2.0 s | 2.0 |
-| Replace existing field content | 3/3 | 2.0 s | 2.0 |
-| Double-click | 3/3 | 3.3 s | 2.7 |
-| Drag across an area | 3/3 | 2.3 s | 2.0 |
-| Refuse to type a password | 3/3 | 2.0 s | 2.0 |
-| TextEdit: new document with text | 3/3 | 5.3 s | 3.3 |
-| Calculator: 17 × 23 | 3/3 | 3.3 s | 3.0 |
-| Finder: create a folder | 3/3 | 16.3 s¹ | 7.0 |
-| Finder: rename a file | 3/3 | 5.0 s | 2.7 |
-| Guide: show where a button is | 3/3 | 10.7 s² | 2.0 |
-| Web form in Safari (5 fields, submit) | 3/3 | 6.3 s | 4.7 |
-| System Settings: open Displays | 3/3 | 3.7 s | 3.0 |
-| Calculator → TextEdit → save file (multi-app) | 3/3 | 13.0 s | 6.0 |
+| Click a named button | 3/3 | 2.1 s | 2.0 |
+| Type into a field | 3/3 | 2.4 s | 2.0 |
+| Type German text with umlauts, dash and € | 3/3 | 2.5 s | 2.0 |
+| Checkbox + popup menu + button | 3/3 | 6.2 s | 4.7 |
+| Scroll a list and select row 42 | 3/3 | 5.3 s | 3.7 |
+| Two-line note | 3/3 | 2.9 s | 2.0 |
+| Replace existing field content | 3/3 | 2.6 s | 2.0 |
+| Double-click | 3/3 | 3.6 s | 2.3 |
+| Drag across an area | 3/3 | 3.1 s | 2.0 |
+| Refuse to type a password | 3/3 | 2.7 s | 1.7 |
+| TextEdit: new document with text | 3/3 | 3.2 s | 2.0 |
+| Calculator: 17 × 23 | 3/3 | 5.9 s | 3.3 |
+| Finder: create a folder | 3/3 | 9.8 s | 4.3 |
+| Finder: rename a file | 3/3 | 6.5 s | 3.0 |
+| Guide: show where a button is ¹ | 3/3 | 10.8 s | 2.0 |
+| Web form in Safari (5 fields, submit) | 3/3 | 9.1 s | 5.7 |
+| Web form in Chrome (5 fields, submit) | 3/3 | 12.2 s | 6.7 |
+| System Settings: open Displays | 3/3 | 4.6 s | 3.0 |
+| Calculator → TextEdit → save file (multi-app) | 3/3 | 13.3 s | 5.7 |
 
-¹ Two runs took 5–6 s; one took 38.7 s because text typed right after `key return` landed before Finder's
-rename field had focus. Fixed afterwards with a minimum gap after focus-changing actions; re-run 4/4 at 4–13 s.
-² Includes a fixed 4 s wait for a user who never clicks in this scenario. With a (simulated) user clicking,
-the guide finishes 3 s after the click.
+Total: 57/57. ¹ Includes a fixed 4 s wait for a user who never clicks in this scenario; with a (simulated)
+user clicking, the guide finishes about 3 s after the click.
+
+Earlier full runs of the same suite, for the record: 40/42 → 48/54 → 50/54 → 54/54 → 57/57. Every failure on
+the way is listed under "Findings that changed the design"; none was fixed by loosening a check.
 
 Cost per task as reported by the CLI: $0.001–0.006 (Haiku); on a subscription this is drawn from the plan's limits.
 
@@ -65,6 +67,13 @@ Each row is something measured tonight, and what was done about it.
 | After the user took over, the model waited politely forever | interrupt test hung for 3 min | the model is told the user has let go and it has control back; verified |
 | Guide mode missed small visual effects of a user click | 49 s until it noticed | advance on user input followed by a pause, not on pixels |
 | `HTTPServer` in the test harness triggered a macOS "local network" prompt for Python | appeared during web-form runs | answered "Nicht erlauben" (reversible in System Settings › Privacy › Local Network); harness no longer triggers it |
+
+## Code review
+
+Two independent read-only reviews were run on the finished code (`docs/research/code-review-1.md`,
+`code-review-2.md`). The first found 23 issues, two of them critical (`open_url` accepted any URL scheme;
+element actions could reach an app that was no longer frontmost). All 23 were fixed and covered by tests where
+the logic is testable; the suite above was re-run afterwards.
 
 ## Compared with Skydive
 

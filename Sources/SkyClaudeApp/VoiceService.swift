@@ -19,12 +19,20 @@ protocol VoiceService: AnyObject {
     /// Loads the speech model. Touches neither the microphone nor any permission.
     func prewarm()
     /// Starts recording. The first call ever shows the macOS microphone prompt.
-    func startListening()
-    /// Stops recording and returns what was said ("" = nothing).
-    func finish() async throws -> String
+    /// `shortAnswers`: tuned for a one-word reply to a question (a brief "Ja" counts as speech, and the recording
+    /// ends sooner after it) instead of a dictated task.
+    func startListening(shortAnswers: Bool)
+    /// Stops recording and returns what was said ("" = nothing). `language` ("de", "en") is the language the
+    /// reply is expected in; nil = the configured one.
+    func finish(language: String?) async throws -> String
     func cancel()
     func shutdown()
     func diagnostics(enabled: Bool) -> IPCVoiceDiagnostics
+}
+
+extension VoiceService {
+    func startListening() { startListening(shortAnswers: false) }
+    func finish() async throws -> String { try await finish(language: nil) }
 }
 
 /// whisper.cpp behind `VoiceInput` (SkyMac).
@@ -55,8 +63,21 @@ final class WhisperVoiceService: VoiceService {
 
     func availability() -> (ok: Bool, reason: String) { voice.availability() }
     func prewarm() { voice.prewarm() }
-    func startListening() { voice.startListening() }
-    func finish() async throws -> String { try await voice.finish().text }
+
+    func startListening(shortAnswers: Bool) {
+        var vad = EnergyVAD.Config()
+        if shortAnswers {
+            vad.minSpeech = 0.1               // "Ja" is over in a quarter of a second
+            vad.trailingSilence = 0.9
+        }
+        voice.recorder.vadConfig = vad
+        voice.startListening()
+    }
+
+    func finish(language: String?) async throws -> String {
+        // A fixed language setting wins; "auto" takes the hint.
+        try await voice.finish(language: config.language == "auto" ? language : nil).text
+    }
     func cancel() { voice.cancel() }
     func shutdown() { voice.shutdown() }
 
@@ -80,6 +101,8 @@ final class DemoVoiceService: VoiceService {
     /// Pretend whisper is not installed.
     var unavailable = false
     var transcript = Lang.current.pick("Create a note that says Buy milk", "Erstelle eine Notiz „Milch kaufen“")
+    /// Scripted replies for spoken dialogues: each recording "hears" the next one ("" = silence).
+    var answers: [String] = []
     private var timer: Timer?
     private var startedAt = Date()
     private var generation = 0
@@ -94,7 +117,7 @@ final class DemoVoiceService: VoiceService {
 
     func prewarm() {}
 
-    func startListening() {
+    func startListening(shortAnswers: Bool) {
         guard !listening else { return }
         generation += 1
         if failsToStart || unavailable {
@@ -117,10 +140,10 @@ final class DemoVoiceService: VoiceService {
         let phrase = t < 0.35 || t > 5.2 ? 0.04 : 0.55 + 0.35 * sin(t * 1.7)
         let syllable = 0.5 + 0.5 * sin(t * 13) * sin(t * 4.3)
         onLevel?(Float(max(0.03, min(1, phrase * syllable + Double.random(in: -0.05...0.05)))))
-        if t > 6.5 { onAutoStop?() }                         // "silence after speech"
+        if t > (answers.isEmpty ? 6.5 : 2.2) { onAutoStop?() }   // "silence after speech"
     }
 
-    func finish() async throws -> String {
+    func finish(language: String?) async throws -> String {
         guard listening else { throw VoiceError(.recording, "Not listening.") }
         stopTimer()
         let mine = generation
@@ -128,7 +151,7 @@ final class DemoVoiceService: VoiceService {
         try? await Task.sleep(nanoseconds: 1_200_000_000)
         guard mine == generation else { throw VoiceError(.cancelled, "Cancelled.") }
         onState?(.idle)
-        return transcript
+        return answers.isEmpty ? transcript : answers.removeFirst()
     }
 
     func cancel() {

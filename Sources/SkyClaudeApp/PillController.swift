@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import SkyCore
+import SkyMac
 
 /// The status pill: a floating capsule that shows what the agent is doing, with a transcript, the confirm/ask
 /// prompts and the result. Lives in one fixed-size transparent panel so nothing jumps when it grows.
@@ -15,6 +16,14 @@ final class PillController: NSObject {
     var pointerPlacedByAgent: () -> Bool = { false }
     /// An unanswered question is given up after this long, so a task never waits for ever.
     nonisolated static let askTimeout: TimeInterval = 120
+    nonisolated static let confirmTimeout: TimeInterval = 60
+
+    /// Voice input for answering prompts; nil when it is turned off or not installed.
+    var voiceForPrompts: () -> VoiceService? = { nil }
+    /// Reads questions aloud in hands-free tasks.
+    var speaker: Speaker?
+    /// A prompt's voice session is over: whoever else uses the voice service can take its callbacks back.
+    var onVoiceReleased: () -> Void = {}
 
     let model = PillModel()
     private let panel: KeyPanel
@@ -22,7 +31,10 @@ final class PillController: NSObject {
     private static let size = NSSize(width: 460, height: 440)
     private static let topInset: CGFloat = 14
 
-    private var confirmContinuation: CheckedContinuation<Bool, Never>?
+    private var confirmContinuation: CheckedContinuation<YesNoAnswer, Never>?
+    private var voiceSession: PromptVoiceSession?
+    private var voiceTrigger = VoiceTrigger()
+    private var promptTimeout: (seconds: TimeInterval, fire: @MainActor () -> Void)?
     private var askContinuation: CheckedContinuation<String?, Never>?
     private var promptTimer: Timer?
     private var captionTimer: Timer?
@@ -50,6 +62,7 @@ final class PillController: NSObject {
         actions.allow = { [weak self] in self?.resolveConfirm(true) }
         actions.deny = { [weak self] in self?.denyOrSkip() }
         actions.submitAnswer = { [weak self] in self?.submitAnswer() }
+        actions.mic = { [weak self] in self?.voiceSession?.toggleMic() }
         actions.dragChanged = { [weak self] in self?.dragChanged() }
         actions.dragEnded = { [weak self] in self?.dragEnded() }
         let host = NSHostingView(rootView: PillRootView(model: model, actions: actions))
@@ -153,39 +166,86 @@ final class PillController: NSObject {
     /// Shows the question and waits. Strict: Return/Allow approves, Esc/Cancel denies, auto-deny after 60 s.
     /// Countdown: approves by itself after `seconds` unless cancelled; Tab (or Return) approves at once.
     func confirm(_ question: String, mode: ConfirmMode, seconds: Double) async -> Bool {
+        await yesNo(question, irreversible: true, mode: mode, seconds: seconds, handsFree: false).yes
+    }
+
+    /// A yes/no question. `irreversible`: an approval (Allow / Cancel, optional countdown); otherwise a plain
+    /// question (Yes / No, never answered by a countdown). `handsFree`: the question is read aloud and the answer
+    /// is taken by voice, with the panel as the fallback; whichever answer comes first wins.
+    func yesNo(_ question: String, irreversible: Bool, mode: ConfirmMode, seconds: Double, handsFree: Bool) async -> YesNoAnswer {
         cancelPrompts()
-        let countdown = mode == .countdown ? seconds : nil
-        present(.confirm(question: question, countdown: countdown))
-        promptTimer = schedule(countdown ?? 60) { [weak self] in self?.resolveConfirm(countdown != nil) }
+        // Nothing approves itself while the question is still being read out.
+        let countdown = irreversible && mode == .countdown && !handsFree ? seconds : nil
+        present(.confirm(question: question, countdown: countdown, irreversible: irreversible),
+                kind: .yesNo(irreversible: irreversible), question: question, handsFree: handsFree)
+        startPromptTimer(countdown ?? Self.confirmTimeout) { [weak self] in self?.resolveConfirm(countdown != nil) }
         return await withCheckedContinuation { confirmContinuation = $0 }
     }
 
     /// Shows the question with a text field. nil when the user skips it or does not answer within `timeout`.
-    func ask(_ question: String, timeout: TimeInterval = PillController.askTimeout) async -> String? {
+    func ask(_ question: String, timeout: TimeInterval = PillController.askTimeout, handsFree: Bool = false) async -> String? {
         cancelPrompts()
-        present(.ask(question: question))
-        promptTimer = schedule(timeout) { [weak self] in self?.resolveAsk(nil) }
+        present(.ask(question: question), kind: .open, question: question, handsFree: handsFree)
+        startPromptTimer(timeout) { [weak self] in self?.resolveAsk(nil) }
         return await withCheckedContinuation { askContinuation = $0 }
     }
 
-    private func present(_ prompt: PillModel.Prompt) {
+    private func startPromptTimer(_ seconds: TimeInterval, _ fire: @escaping @MainActor () -> Void) {
+        promptTimeout = (seconds, fire)
+        promptTimer?.invalidate()
+        promptTimer = schedule(seconds, fire)
+    }
+
+    /// The voice path ended without an answer: the panel waits on with its full timeout.
+    private func restartPromptTimer() {
+        guard hasOpenPrompt, let timeout = promptTimeout else { return }
+        if case .confirm(_, let countdown?, _)? = model.prompt, countdown > 0 { return }      // a countdown keeps running
+        model.promptStarted = Date()
+        promptTimer?.invalidate()
+        promptTimer = schedule(timeout.seconds, timeout.fire)
+    }
+
+    private func present(_ prompt: PillModel.Prompt, kind: VoiceDialogue.Kind, question: String, handsFree: Bool) {
         stopFocusTimer?.invalidate()
         model.stopFocused = false
         model.answer = ""
         model.promptStarted = Date()
+        model.promptVoice = .off
+        _ = voiceTrigger.cancel()
         show()
         model.prompt = prompt
         takeKey()
+
+        if let voice = voiceForPrompts(), let speaker {
+            let session = PromptVoiceSession(model: model, voice: voice, speaker: speaker, kind: kind, question: question,
+                                             resolve: { [weak self] resolution in
+                switch resolution {
+                case .yesNo(let answer, let heard): self?.resolveConfirm(answer.yes, remark: answer.remark, heard: heard)
+                case .text(let text): self?.resolveAsk(text)
+                }
+            }, onFallBack: { [weak self] in self?.restartPromptTimer() })
+            voiceSession = session
+            model.promptMic = true
+            if handsFree { session.start(speaks: true) }
+        } else {
+            model.promptMic = false
+            if handsFree {                                       // no voice input: at least read the question aloud
+                speaker?.stop()
+                speaker?.speak(SpeechText.shorten(question, limit: 400))
+            }
+        }
     }
 
-    private func resolveConfirm(_ approved: Bool) {
+    private func resolveConfirm(_ approved: Bool, remark: String? = nil, heard: String? = nil) {
         guard let continuation = confirmContinuation else { return }
         confirmContinuation = nil
-        if case .confirm(let question, _)? = model.prompt {
-            append(.init(kind: approved ? .ok : .error, text: question, detail: approved ? Strings.approved : Strings.denied))
+        if case .confirm(let question, _, let irreversible)? = model.prompt {
+            let verdict = irreversible ? (approved ? Strings.approved : Strings.denied) : (approved ? Strings.yes : Strings.no)
+            append(.init(kind: approved ? .ok : (irreversible ? .error : .note), text: question,
+                         detail: heard.map { "\(verdict) — „\($0)“" } ?? verdict))
         }
         endPrompt()
-        continuation.resume(returning: approved)
+        continuation.resume(returning: YesNoAnswer(yes: approved, remark: remark))
     }
 
     private func resolveAsk(_ answer: String?) {
@@ -202,6 +262,14 @@ final class PillController: NSObject {
     private func endPrompt() {
         promptTimer?.invalidate()
         promptTimer = nil
+        promptTimeout = nil
+        if let session = voiceSession {                 // stops speech and closes the microphone, whoever answered
+            voiceSession = nil
+            session.end()
+            onVoiceReleased()
+        }
+        _ = voiceTrigger.cancel()
+        model.promptVoice = .off
         model.prompt = nil
         releaseKey()
         hideIfIdle()
@@ -262,10 +330,12 @@ final class PillController: NSObject {
         panel.allowsKey = true
         panel.makeKeyAndOrderFront(nil)
         if keyMonitor == nil {
-            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
                 let consumed = MainActor.assumeIsolated { () -> Bool in
                     guard let self, event.window === self.panel else { return false }
                     if KeyPanel.isAgentEvent(event) { return false }       // the agent's keystrokes are not the user's
+                    if event.type == .flagsChanged { self.handleFlags(event); return false }
+                    self.performVoice(self.voiceTrigger.otherKeyPressed())  // ⌥L = @ is typing, not talking
                     return self.handleKey(event)
                 }
                 return consumed ? nil : event
@@ -284,12 +354,45 @@ final class PillController: NSObject {
         }
     }
 
+    /// Either Option key held on its own = push-to-talk for the open prompt.
+    private func handleFlags(_ event: NSEvent) {
+        guard event.keyCode == 58 || event.keyCode == 61, voiceSession != nil, model.prompt != nil else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if event.modifierFlags.contains(.option) {
+            guard event.modifierFlags.intersection([.command, .control, .shift]).isEmpty else { return }
+            voiceTrigger.keyDown(at: now)
+            _ = schedule(voiceTrigger.holdThreshold) { [weak self] in
+                guard let self, self.voiceSession != nil else { return }
+                self.performVoice(self.voiceTrigger.holdElapsed(at: ProcessInfo.processInfo.systemUptime))
+            }
+        } else {
+            performVoice(voiceTrigger.keyUp(at: now, autoSubmit: true))
+        }
+    }
+
+    private func performVoice(_ action: VoiceTrigger.Action) {
+        switch action {
+        case .none: break
+        case .start: voiceSession?.start(speaks: false)
+        case .finish: voiceSession?.finishListening()
+        case .cancel: voiceSession?.stopByUser(hint: nil)
+        }
+    }
+
     private func handleKey(_ event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let isReturn = event.keyCode == 36 || event.keyCode == 76
         let composing = (panel.firstResponder as? NSTextView)?.hasMarkedText() == true
+        // While the voice side is busy, Esc only takes the question back to the keyboard; a second Esc answers no.
+        if let session = voiceSession, session.isRunning, model.prompt != nil {
+            if event.keyCode == 53 { _ = voiceTrigger.cancel(); session.stopByUser(hint: nil); return true }
+            if case .ask? = model.prompt {
+                if isReturn, model.answer.isEmpty, session.isListening { session.finishListening(); return true }
+                if !isReturn, flags.isEmpty || flags == [.shift] { session.stopByUser(hint: nil) }   // typing takes over
+            }
+        }
         switch model.prompt {
-        case .confirm(_, let countdown)?:
+        case .confirm(_, let countdown, _)?:
             if isReturn { resolveConfirm(true); return true }
             if event.keyCode == 48 { if countdown != nil { resolveConfirm(true) }; return true }    // Tab
             if event.keyCode == 53 { resolveConfirm(false); return true }                           // Esc

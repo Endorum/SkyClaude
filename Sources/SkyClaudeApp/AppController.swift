@@ -32,7 +32,7 @@ final class AppController: NSObject, NSApplicationDelegate, AgentUI {
     let executablePath: String = URL(fileURLWithPath: Bundle.main.executablePath ?? CommandLine.arguments[0]).resolvingSymlinksInPath().path
     private var stopHotkeyActive = false
     private var voice: VoiceService?
-    private lazy var speaker = Speaker()
+    private let speaker = Speaker()
 
     private(set) var launcher: LauncherController!
     private(set) var pill: PillController!
@@ -47,6 +47,8 @@ final class AppController: NSObject, NSApplicationDelegate, AgentUI {
         let startedAt = Date()
         var turns = 0
         var stopRequested = false
+        /// Questions are spoken and answered by voice, `say` texts and the result are read out.
+        var handsFree = false
         var task: Task<TaskResult, Never>?
         init(id: String, request: TaskRequest, loop: AgentLoop, sink: EventSink) {
             self.id = id; self.request = request; self.loop = loop; self.sink = sink
@@ -99,8 +101,16 @@ final class AppController: NSObject, NSApplicationDelegate, AgentUI {
         pill.onOpenLauncher = { [weak self] in self?.showLauncher() }
         pill.onPositionChanged = { [weak self] p in self?.updateSettings { $0.pillPosition = p } }
         pill.pointerPlacedByAgent = { [platform] in platform.pointerPlacedByAgent }
+        pill.speaker = speaker
+        pill.voiceForPrompts = { [weak self] in
+            guard let self, self.settings.voiceEnabled, let voice = self.voice, voice.availability().ok else { return nil }
+            return voice
+        }
+        pill.onVoiceReleased = { [weak self] in self?.launcher.rewireVoice() }
         launcher = LauncherController(focus: focus)
-        launcher.onSubmit = { [weak self] prompt, mode, model in self?.submitFromLauncher(prompt: prompt, mode: mode, model: model) }
+        launcher.onSubmit = { [weak self] prompt, mode, model, spoken in
+            self?.submitFromLauncher(prompt: prompt, mode: mode, model: model, spoken: spoken)
+        }
         launcher.onConfigure = { [weak self] mode, model in self?.prewarm(mode: mode, model: model) }
         launcher.onDismiss = { [weak self] in self?.pool.discard() }
         launcher.settings = { [weak self] in self?.settings ?? AppSettings() }
@@ -141,15 +151,16 @@ final class AppController: NSObject, NSApplicationDelegate, AgentUI {
             let demo = DemoVoiceService()
             demo.failsToStart = options.demoVoice == "denied"
             demo.unavailable = options.demoVoice == "missing"
+            demo.answers = options.demoVoiceAnswers
             return demo
         }
         return WhisperVoiceService(language: settings.voiceLanguage)
     }
 
-    /// Reads replies aloud when the user turned that on.
-    private func speak(_ text: String) {
-        guard settings.speakReplies, !text.isEmpty else { return }
-        speaker.speak(text)
+    /// Reads a reply aloud: always in a hands-free task, otherwise when the user turned that on. Kept short.
+    private func speak(_ text: String, handsFree: Bool) {
+        guard handsFree || settings.speakReplies, !text.isEmpty else { return }
+        speaker.speak(SpeechText.shorten(text))
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -204,7 +215,7 @@ final class AppController: NSObject, NSApplicationDelegate, AgentUI {
         directTask?.cancel()
         platform.releaseHeldInput()            // a button or modifier we hold must not outlive the process
         voice?.shutdown()                      // ends whisper-server
-        if settings.speakReplies { speaker.stop() }
+        speaker.stop()
         pool.discard()
         ClaudeSession.terminateAll()           // `claude` children, including a pre-warmed one mid-startup
         ipc?.flush(timeout: 0.3)               // a waiting client gets its final response
@@ -313,11 +324,12 @@ final class AppController: NSObject, NSApplicationDelegate, AgentUI {
         pool.prewarm(BrainConfig(model: model, systemPrompt: Prompts.system(mode: mode)))
     }
 
-    private func submitFromLauncher(prompt: String, mode: TaskMode, model: String) {
+    private func submitFromLauncher(prompt: String, mode: TaskMode, model: String, spoken: Bool) {
         Task {
             // The agent acts on the frontmost app: hand focus back before the first frame is taken.
             await focus.restore()
-            let request = TaskRequest(prompt: prompt, mode: mode, model: model, confirmPolicy: .ask)
+            var request = TaskRequest(prompt: prompt, mode: mode, model: model, confirmPolicy: .ask)
+            if spoken { request.voice = true }                    // said, not typed: the task talks back
             if case .failure(let error) = startTask(request, subscriber: nil) {
                 Log.warn("launcher submit refused: \(error)")
                 NSSound.beep()
@@ -326,8 +338,9 @@ final class AppController: NSObject, NSApplicationDelegate, AgentUI {
     }
 
     func runDemo(_ scenario: DemoScenario) {
-        let request = TaskRequest(prompt: DemoBrain.prompt(for: scenario, lang: .current),
+        var request = TaskRequest(prompt: DemoBrain.prompt(for: scenario, lang: .current),
                                   mode: scenario == .guide ? .guide : .doIt, model: settings.defaultModel)
+        if !options.demoVoiceAnswers.isEmpty { request.voice = true }
         _ = startTask(request, subscriber: nil, demoScenario: scenario)
     }
 
@@ -377,11 +390,15 @@ final class AppController: NSObject, NSApplicationDelegate, AgentUI {
             DispatchQueue.main.async { self?.handleEvent(event, taskID: id) }
         }
         let running = RunningTask(id: id, request: request, loop: loop, sink: sink)
+        running.handsFree = settings.voiceReplies.handsFree(requestVoice: request.voice)
+        if running.handsFree, settings.voiceEnabled, voice?.availability().ok == true {
+            voice?.prewarm()                   // the speech model is loaded by the time the first question is asked
+        }
         current = running
         lastObservation = nil
         actObservation = nil
 
-        Log.info("task \(id) started: mode \(request.mode.rawValue), model \(request.model), confirm \(request.confirmPolicy.rawValue), prompt \(CommandDescriber.truncate(request.prompt, 120))")
+        Log.info("task \(id) started: mode \(request.mode.rawValue), model \(request.model), confirm \(request.confirmPolicy.rawValue)\(running.handsFree ? ", hands-free" : ""), prompt \(CommandDescriber.truncate(request.prompt, 120))")
         pill.begin(prompt: request.prompt, mode: request.mode)
         setPhase(.thinking)
         setStopHotkey(active: true)
@@ -403,7 +420,15 @@ final class AppController: NSObject, NSApplicationDelegate, AgentUI {
         pill.cancelPrompts()
         pill.finish(result)
         overlay.endTask()
-        if result.status != .stopped { speak(result.summary) }
+        if running.handsFree {
+            let announcement = SpeechText.resultAnnouncement(status: result.status, summary: result.summary, lang: Strings.lang)
+            Task { [speaker] in
+                if result.status == .stopped { await speaker.interrupt() }   // otherwise a `say` being read finishes first
+                speaker.speak(announcement)
+            }
+        } else if result.status != .stopped {
+            speak(result.summary, handsFree: false)
+        }
         setPhase(.idle)
         statusItem.refresh()
     }
@@ -424,7 +449,8 @@ final class AppController: NSObject, NSApplicationDelegate, AgentUI {
         Log.info("stop requested for task \(running.id) (\(reason))")
         running.stopRequested = true
         running.loop.stop()
-        pill.cancelPrompts()
+        pill.cancelPrompts()                   // also ends a spoken question and closes the microphone
+        speaker.stop()
         return running.id
     }
 
@@ -495,23 +521,33 @@ final class AppController: NSObject, NSApplicationDelegate, AgentUI {
 
     func say(_ text: String) async {
         pill.say(text)
-        speak(text)
+        speak(text, handsFree: current?.handsFree ?? false)
     }
 
     func confirm(_ question: String) async -> Bool {
-        guard !promptsRefused else { return false }
-        Log.info("confirm asked: \(CommandDescriber.truncate(question, 160))")
-        let approved = await pill.confirm(question, mode: settings.confirmMode, seconds: settings.countdownSeconds)
-        current?.sink.note("confirm", ["question": question, "approved": approved ? "true" : "false"])
-        Log.info("confirm \(approved ? "approved" : "denied")")
+        await yesNo(question, irreversible: true).yes
+    }
+
+    /// Approvals (`irreversible`) and plain yes/no questions. In a hands-free task the question is read aloud and
+    /// answered by voice; the panel is there all the while and whichever answer comes first counts.
+    func yesNo(_ question: String, irreversible: Bool) async -> YesNoAnswer {
+        guard !promptsRefused else { return YesNoAnswer(yes: false) }
+        let handsFree = current?.handsFree ?? false
+        Log.info("\(irreversible ? "confirm" : "yesno") asked\(handsFree ? " (spoken)" : ""): \(CommandDescriber.truncate(question, 160))")
+        let answer = await pill.yesNo(question, irreversible: irreversible, mode: settings.confirmMode,
+                                      seconds: settings.countdownSeconds, handsFree: handsFree)
+        current?.sink.note(irreversible ? "confirm" : "yesno",
+                           ["question": question, "approved": answer.yes ? "true" : "false", "remark": answer.remark ?? ""])
+        Log.info("\(irreversible ? "confirm" : "yesno") answered \(answer.yes ? "yes" : "no")\(answer.remark == nil ? "" : " with a remark")")
         await focus.restore()
-        return approved
+        return answer
     }
 
     func ask(_ question: String) async -> String? {
         guard !promptsRefused else { return nil }
-        Log.info("ask: \(CommandDescriber.truncate(question, 160))")
-        let answer = await pill.ask(question)
+        let handsFree = current?.handsFree ?? false
+        Log.info("ask\(handsFree ? " (spoken)" : ""): \(CommandDescriber.truncate(question, 160))")
+        let answer = await pill.ask(question, handsFree: handsFree)
         current?.sink.note("ask", ["question": question, "answered": answer == nil ? "false" : "true"])
         await focus.restore()
         return answer

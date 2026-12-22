@@ -47,6 +47,16 @@ enum Strings {
     static var hintRun: String { t("run", "starten") }
     static var hintHistory: String { t("history", "Verlauf") }
 
+    static var readingAloud: String { t("Reading the question…", "Ich lese die Frage vor…") }
+    static var voiceFallBack: String { t("I didn't catch that — please answer here.", "Das habe ich nicht verstanden – bitte antworte hier.") }
+    static var voiceAnswer: String { t("Answer by voice (or hold ⌥)", "Per Sprache antworten (oder ⌥ halten)") }
+    static var yesNoTitle: String { t("Quick question", "Kurze Frage") }
+    static var yes: String { t("Yes", "Ja") }
+    static var no: String { t("No", "Nein") }
+    static var menuVoiceReplies: String { t("Spoken Questions", "Gesprochene Rückfragen") }
+    static var menuVoiceRepliesAuto: String { t("For Tasks Started by Voice", "Bei per Sprache gestarteten Aufgaben") }
+    static var menuVoiceRepliesAlways: String { t("Always", "Immer") }
+    static var menuVoiceRepliesNever: String { t("Never", "Nie") }
     static var listening: String { t("Listening…", "Ich höre zu…") }
     static var transcribing: String { t("Transcribing…", "Schreibe mit…") }
     static var voiceStart: String { t("Dictate (or hold right ⌥)", "Diktieren (oder rechte ⌥ halten)") }

@@ -117,6 +117,10 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         choice(voiceMenu, Strings.menuVoiceLanguage, [(Strings.menuVoiceAuto, "auto", s.voiceLanguage == "auto"),
                                                       ("Deutsch", "de", s.voiceLanguage == "de"),
                                                       ("English", "en", s.voiceLanguage == "en")], #selector(setVoiceLanguage(_:)))
+        choice(voiceMenu, Strings.menuVoiceReplies, [(Strings.menuVoiceRepliesAuto, VoiceReplies.auto.rawValue, s.voiceReplies == .auto),
+                                                     (Strings.menuVoiceRepliesAlways, VoiceReplies.always.rawValue, s.voiceReplies == .always),
+                                                     (Strings.menuVoiceRepliesNever, VoiceReplies.never.rawValue, s.voiceReplies == .never)],
+               #selector(setVoiceReplies(_:)))
         voiceMenu.addItem(.separator())
         toggle(Strings.menuSpeakReplies, s.speakReplies, #selector(toggleSpeakReplies))
         voiceItem.submenu = voiceMenu
@@ -203,6 +207,11 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     @objc private func toggleVoice() { app.updateSettings { $0.voiceEnabled.toggle() } }
     @objc private func toggleVoiceAutoSubmit() { app.updateSettings { $0.voiceAutoSubmit.toggle() } }
     @objc private func toggleSpeakReplies() { app.updateSettings { $0.speakReplies.toggle() } }
+    @objc private func setVoiceReplies(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let value = VoiceReplies(rawValue: raw) else { return }
+        app.updateSettings { $0.voiceReplies = value }
+    }
+
     @objc private func setVoiceLanguage(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String else { return }
         app.updateSettings { $0.voiceLanguage = raw }

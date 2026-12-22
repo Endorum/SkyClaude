@@ -14,9 +14,18 @@ final class PillModel: ObservableObject {
     }
 
     enum Prompt: Equatable {
-        case confirm(question: String, countdown: Double?)      // countdown nil = strict mode
+        /// countdown nil = strict mode. `irreversible` false = a plain yes/no question (Yes / No instead of Allow / Cancel).
+        case confirm(question: String, countdown: Double?, irreversible: Bool)
         case ask(question: String)
     }
+
+    /// What the voice side of a prompt is doing.
+    enum PromptVoice: Equatable {
+        case off, speaking, listening, transcribing
+        case heard(String)
+        case hint(String)
+    }
+    static let levelCount = 30
 
     @Published var stage: Stage = .hidden
     @Published var phase: AgentPhase = .thinking
@@ -32,6 +41,10 @@ final class PillModel: ObservableObject {
     @Published var promptStarted = Date()
     @Published var answer = ""
     @Published var stopFocused = false
+    @Published var promptVoice: PromptVoice = .off
+    @Published var promptLevels: [Float] = Array(repeating: 0, count: PillModel.levelCount)
+    /// The prompt offers a microphone button (voice input is enabled and installed).
+    @Published var promptMic = false
     /// Frames of the visible blocks in the panel's top-left coordinate space (for click-through of the empty area).
     var hitRects: [CGRect] = []
 }
@@ -42,6 +55,7 @@ struct PillActions {
     var allow: () -> Void = {}
     var deny: () -> Void = {}
     var submitAnswer: () -> Void = {}
+    var mic: () -> Void = {}
     var dragChanged: () -> Void = {}
     var dragEnded: () -> Void = {}
 }
@@ -384,10 +398,10 @@ private struct PromptCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
             HStack(spacing: 6) {
-                Image(systemName: isAsk ? "questionmark.bubble.fill" : "checkmark.shield.fill")
+                Image(systemName: isAsk ? "questionmark.bubble.fill" : irreversible ? "checkmark.shield.fill" : "questionmark.circle.fill")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(Theme.accent)
-                Text(isAsk ? Strings.askTitle : Strings.confirmTitle)
+                Text(isAsk ? Strings.askTitle : irreversible ? Strings.confirmTitle : Strings.yesNoTitle)
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -410,10 +424,13 @@ private struct PromptCard: View {
                     .onAppear { answerFocused = true }
             }
 
+            voiceRow
+
             HStack(spacing: 8) {
+                if model.promptMic { micButton }
                 Spacer(minLength: 0)
-                PromptButton(title: isAsk ? Strings.skip : Strings.cancel, key: "esc", prominent: false, action: actions.deny)
-                PromptButton(title: isAsk ? Strings.send : Strings.allow, key: "↩", prominent: true,
+                PromptButton(title: isAsk ? Strings.skip : irreversible ? Strings.cancel : Strings.no, key: "esc", prominent: false, action: actions.deny)
+                PromptButton(title: isAsk ? Strings.send : irreversible ? Strings.allow : Strings.yes, key: "↩", prominent: true,
                              countdown: countdown.map { (model.promptStarted, $0) },
                              action: isAsk ? actions.submitAnswer : actions.allow)
             }
@@ -426,10 +443,62 @@ private struct PromptCard: View {
     private var isAsk: Bool { if case .ask = prompt { return true }; return false }
     private var question: String {
         switch prompt {
-        case .confirm(let q, _), .ask(let q): return q
+        case .confirm(let q, _, _), .ask(let q): return q
         }
     }
-    private var countdown: Double? { if case .confirm(_, let c) = prompt { return c }; return nil }
+    private var countdown: Double? { if case .confirm(_, let c, _) = prompt { return c }; return nil }
+    private var irreversible: Bool { if case .confirm(_, _, let i) = prompt { return i }; return false }
+
+    /// What the voice side is doing: reading the question, listening, transcribing, or what it understood.
+    @ViewBuilder private var voiceRow: some View {
+        Group {
+            switch model.promptVoice {
+            case .off:
+                EmptyView()
+            case .speaking:
+                HStack(spacing: 8) {
+                    Image(systemName: "speaker.wave.2.fill").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.accent)
+                        .symbolEffect(.variableColor.iterative, options: .repeating)
+                    Text(Strings.readingAloud).font(.system(size: 12.5)).foregroundStyle(.secondary)
+                }
+            case .listening:
+                HStack(spacing: 12) {
+                    Waveform(levels: model.promptLevels)
+                    Text(Strings.listening).font(.system(size: 12.5)).foregroundStyle(.secondary)
+                }
+            case .transcribing:
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(Strings.transcribing).font(.system(size: 12.5)).foregroundStyle(.secondary)
+                }
+            case .heard(let text):
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: "quote.opening").font(.system(size: 10, weight: .bold)).foregroundStyle(Theme.accent)
+                    Text(text).font(.system(size: 14, weight: .medium)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                }
+            case .hint(let text):
+                Text(text).font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: model.promptVoice == .off ? 0 : 32, alignment: .leading)
+        .animation(.easeOut(duration: 0.15), value: model.promptVoice)
+    }
+
+    private var micButton: some View {
+        let listening = model.promptVoice == .listening
+        return Button(action: actions.mic) {
+            Image(systemName: listening ? "mic.fill" : "mic")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(listening ? Color.white : Color.primary.opacity(0.7))
+                .frame(width: 30, height: 30)
+                .background(Circle().fill(listening ? Theme.accent : Color.primary.opacity(0.09)))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(model.promptVoice == .transcribing)
+        .help(listening ? Strings.voiceStop : Strings.voiceAnswer)
+        .accessibilityLabel(listening ? Strings.voiceStop : Strings.voiceAnswer)
+    }
 
     @ViewBuilder private var hint: some View {
         if let total = countdown {

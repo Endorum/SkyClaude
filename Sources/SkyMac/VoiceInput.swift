@@ -102,7 +102,8 @@ public final class VoiceInput: @unchecked Sendable {
     }
 
     /// Stops recording and returns what was said. Empty text means nothing was said.
-    public func finish() async throws -> Transcript {
+    /// `language` overrides the configured language for this utterance.
+    public func finish(language: String? = nil) async throws -> Transcript {
         let (task, mine) = lock.withLock { () -> (Task<Void, Error>?, Int) in
             let t = startTask; startTask = nil
             return (t, generation)
@@ -119,7 +120,7 @@ public final class VoiceInput: @unchecked Sendable {
                 try? FileManager.default.copyItem(at: url, to: copy)
             }
             setState(.transcribing)
-            let transcript = try await transcriber.transcribe(wavURL: url)
+            let transcript = try await transcriber.transcribe(wavURL: url, language: language)
             if cancelled() { throw VoiceError(.cancelled, "Cancelled.") }
             setState(.idle)
             return transcript

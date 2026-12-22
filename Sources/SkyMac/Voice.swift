@@ -316,7 +316,9 @@ public final class WhisperTranscriber: @unchecked Sendable {
     }
 
     /// Transcribes a WAV file. Silence yields a transcript with empty text rather than an error.
-    public func transcribe(wavURL: URL) async throws -> Transcript {
+    /// `language` overrides the configured language for this call (e.g. the language of the question being
+    /// answered: no detection pass, and a short "Ja" is not taken for English).
+    public func transcribe(wavURL: URL, language override: String? = nil) async throws -> Transcript {
         let t0 = ProcessInfo.processInfo.systemUptime
         func elapsed() -> Double { ProcessInfo.processInfo.systemUptime - t0 }
         let availability = isAvailable()
@@ -332,14 +334,15 @@ public final class WhisperTranscriber: @unchecked Sendable {
         }
         let audioContext = config.shortAudioContext ? stats.map { WhisperTranscriber.audioContext(forSeconds: $0.duration) } : nil
 
-        var language = config.language
+        let configured = override ?? config.language
+        var language = configured
         if language == "auto", let detected = await detectLanguage(wavURL: wavURL),
            detected.probability >= config.languageConfidence,
            config.expectedLanguages.isEmpty || config.expectedLanguages.contains(detected.language) {
             language = detected.language
         }
         var (raw, backend) = try await infer(wavURL: wavURL, language: language, audioContext: audioContext)
-        if config.language == "auto", !config.expectedLanguages.isEmpty, !config.expectedLanguages.contains(raw.language),
+        if configured == "auto", !config.expectedLanguages.isEmpty, !config.expectedLanguages.contains(raw.language),
            !TranscriptCleaner.normalized(raw.text).isEmpty {
             (raw, backend) = try await infer(wavURL: wavURL, language: WhisperTranscriber.fallbackLanguage(config.expectedLanguages),
                                              audioContext: audioContext)

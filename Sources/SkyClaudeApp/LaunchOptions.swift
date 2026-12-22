@@ -17,6 +17,9 @@ struct LaunchOptions {
     var appearance: String?
     /// Hidden: make the demo voice service fail ("denied" = microphone denied, "missing" = whisper not installed).
     var demoVoice: String?
+    /// Hidden: what the demo voice "hears", one answer per recording, separated by ";" (e.g. "ja;nein, nimm die andere").
+    /// With answers given, demo scenarios run hands-free.
+    var demoVoiceAnswers: [String] = []
 
     struct UsageError: Error, CustomStringConvertible {
         var description: String
@@ -52,6 +55,9 @@ struct LaunchOptions {
                 let v = try value(a)
                 guard ["ok", "denied", "missing"].contains(v) else { throw UsageError(description: "--demo-voice must be ok, denied or missing") }
                 o.demoVoice = v
+            case "--demo-voice-answers":
+                o.demoVoiceAnswers = try value(a).split(separator: ";", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+                o.demo = true
             case "--log-level":
                 let v = try value(a)
                 guard let l = Log.Level(name: v) else { throw UsageError(description: "unknown log level: \(v)") }

@@ -236,7 +236,9 @@ struct KeyCap: View {
 @MainActor
 final class LauncherController: NSObject, NSWindowDelegate {
     /// (prompt, mode, model id) — called after the panel has been hidden.
-    var onSubmit: ((String, TaskMode, String) -> Void)?
+    /// The last value tells whether the task was dictated (voice input put text into the field).
+    var onSubmit: ((String, TaskMode, String, Bool) -> Void)?
+    private var spoken = false
     /// The panel is open with this mode/model selected (used to pre-warm the model session).
     var onConfigure: ((TaskMode, String) -> Void)?
     /// Closed without submitting.
@@ -284,6 +286,9 @@ final class LauncherController: NSObject, NSWindowDelegate {
     }
 
     // MARK: Voice
+
+    /// Takes the voice service's callbacks (back) for the launcher.
+    func rewireVoice() { wireVoice() }
 
     private func wireVoice() {
         voice?.onState = { [weak self] state in
@@ -350,6 +355,7 @@ final class LauncherController: NSObject, NSWindowDelegate {
             guard !heard.isEmpty else { self.model.hint = Strings.voiceNothingHeard; return }
             self.model.historyIndex = -1
             self.model.text = self.model.text.isEmpty ? heard : self.model.text + " " + heard
+            self.spoken = true
             if submitAfter {
                 self.submit()
             } else {
@@ -408,6 +414,7 @@ final class LauncherController: NSObject, NSWindowDelegate {
         model.history = history
         model.historyIndex = -1
         prepareVoice()
+        if model.text.isEmpty { spoken = false }
 
         let screen = NSScreen.withPointer.frame
         let origin = NSPoint(x: (screen.midX - Self.size.width / 2).rounded(),
@@ -453,9 +460,10 @@ final class LauncherController: NSObject, NSWindowDelegate {
         let prompt = model.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty else { NSSound.beep(); return }
         let mode = model.mode, choice = model.model.rawValue
+        let dictated = spoken
         hide(submitted: true)
         panel.orderOut(nil)                              // give the keyboard back right away, before the fade ends
-        onSubmit?(prompt, mode, choice)
+        onSubmit?(prompt, mode, choice, dictated)
     }
 
     // MARK: Keys

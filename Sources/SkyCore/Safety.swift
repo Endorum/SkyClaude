@@ -9,6 +9,20 @@ public struct LiveState: Equatable, Sendable {
     }
 }
 
+/// What is under a screen point right now (live accessibility hit-test), regardless of which app is frontmost.
+public struct HitInfo: Equatable, Sendable {
+    public var bundleID: String
+    public var role: String      // "button", "menuitem", "link", … or a raw AX role such as "AXButton"
+    public var title: String
+    public init(bundleID: String, role: String, title: String) {
+        self.bundleID = bundleID; self.role = role; self.title = title
+    }
+    var shortRole: String {
+        let r = role.lowercased()
+        return r.hasPrefix("ax") ? String(r.dropFirst(2)) : r
+    }
+}
+
 public enum SafetyVerdict: Equatable, Sendable {
     case allow
     case deny(String)
@@ -61,8 +75,11 @@ public struct SafetyPolicy: Sendable {
     ///   - mode: guide mode never synthesizes input.
     ///   - protectedBundleIDs: per-task apps to leave alone (e.g. the calling terminal).
     ///   - confirmedThisTurn: the user already approved a `confirm` in this reply.
+    ///   - hits: live hit-test results for the command's points (same order), when available. A click reaches
+    ///     whatever window is under the pointer, which need not belong to the frontmost app.
     public func check(_ command: Command, observation: Observation, live: LiveState, mode: TaskMode,
-                      protectedBundleIDs: [String] = [], confirmedThisTurn: Bool = false) -> SafetyVerdict {
+                      protectedBundleIDs: [String] = [], confirmedThisTurn: Bool = false,
+                      hits: [HitInfo?] = []) -> SafetyVerdict {
         guard command.isAction else { return .allow }
 
         if mode == .guide {
@@ -81,9 +98,45 @@ public struct SafetyPolicy: Sendable {
             }
         }
 
+        // What the pointer would actually hit.
+        for hit in hits.compactMap({ $0 }) {
+            if forbiddenBundleIDs.contains(hit.bundleID) {
+                return .deny("that point is on a window of \(hit.bundleID), which stores credentials; SkyClaude never operates it")
+            }
+            if protectedBundleIDs.contains(hit.bundleID) {
+                return .deny("that point is on a window of \(hit.bundleID), which is protected in this task")
+            }
+        }
+
+        // Element actions go to the app that was observed, wherever it is now.
+        switch command {
+        case .press, .set, .focus:
+            if forbiddenBundleIDs.contains(observation.bundleID) || protectedBundleIDs.contains(observation.bundleID) {
+                return .deny("the element belongs to \(observation.bundleID), which SkyClaude must not operate")
+            }
+            if observation.bundleID != live.bundleID {
+                return .deny("the frontmost app changed since this screenshot; end the reply with look and use the new ELEMENTS list")
+            }
+        case .openURL(let url):
+            let lower = url.trimmingCharacters(in: .whitespaces).lowercased()
+            guard lower.hasPrefix("https://") || lower.hasPrefix("http://") else {
+                return .deny("open_url only opens http and https links")
+            }
+        case .openApp(let name):
+            if name.contains("/") || name.contains("..") || name.hasPrefix("~") || name.hasPrefix(".") {
+                return .deny("open_app takes an application name, not a path")
+            }
+            if forbiddenBundleIDs.contains(name) {
+                return .deny("SkyClaude never opens credential managers")
+            }
+        default:
+            break
+        }
+
         for p in command.points {
+            if !p.x.isFinite || !p.y.isFinite { return .deny("invalid coordinate") }
             if p.x < 0 || p.y < 0 || p.x > observation.screenSize.x || p.y > observation.screenSize.y {
-                return .deny("coordinate \(Int(p.x)),\(Int(p.y)) is outside the screen (\(Int(observation.screenSize.x))x\(Int(observation.screenSize.y)))")
+                return .deny("coordinate \(Int(p.x)),\(Int(p.y)) is outside the screen")
             }
         }
 
@@ -93,8 +146,9 @@ public struct SafetyPolicy: Sendable {
                 return .deny("a password field is focused; SkyClaude never types secrets. Ask the user to enter it")
             }
         case .key(let combo):
-            // Named keys and shortcuts are fine; a bare printable character would be typing into the secure field.
-            if live.secureInputActive, !combo.contains("+"), combo.count == 1 {
+            // In a password field only named keys (tab, return, esc, arrows, …) are allowed: any combo whose key is a
+            // character could type (shift+p, opt+2) or paste (cmd+v) a secret.
+            if live.secureInputActive, !KeyNames.named.contains(combo.split(separator: "+").last.map(String.init) ?? "") {
                 return .deny("a password field is focused; SkyClaude never types secrets. Ask the user to enter it")
             }
         case .set(let id, _):
@@ -106,18 +160,22 @@ public struct SafetyPolicy: Sendable {
             break
         }
 
-        if !confirmedThisTurn, let title = sensitiveTargetTitle(of: command, in: observation) {
+        if !confirmedThisTurn, let title = sensitiveTargetTitle(of: command, in: observation, hits: hits) {
             return .needsConfirm("SkyClaude is about to activate “\(title)”. Allow?")
         }
         return .allow
     }
 
     /// Title of the element a click/press would activate, if it looks irreversible.
-    func sensitiveTargetTitle(of command: Command, in observation: Observation) -> String? {
+    public func sensitiveTargetTitle(of command: Command, in observation: Observation, hits: [HitInfo?] = []) -> String? {
         let target: AXElementInfo?
         switch command {
         case .click(let p, let button, _):
             guard button == .left else { return nil }
+            // Prefer the live hit-test: the turn's outline can be stale and only covers the frontmost window.
+            if let hit = hits.first ?? nil {
+                return ["button", "menuitem", "link"].contains(hit.shortRole) && isSensitive(hit.title) ? hit.title : nil
+            }
             target = observation.element(at: p)
         case .press(let id):
             target = observation.element(id)

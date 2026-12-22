@@ -131,3 +131,27 @@ Claude Code: skill `skyclaude` (project `.claude/skills` and installable to `~/.
 ## Out of scope for v1
 
 Multi-monitor composite, background (non-focus-stealing) delivery beyond AX actions, remote control, notarisation, Windows.
+
+## Changes made during implementation
+
+Decisions that differ from or add to the text above, each backed by a measurement in `docs/evaluation.md`:
+
+- **Confirmation default is strict** (Return to allow, Esc to cancel, auto-cancel after 60 s); the Skydive-style
+  countdown is a setting. Without server-side monitors a silent auto-proceed is too easy to miss.
+- **Client backstop is narrow**: only send/pay/buy/publish/submit/empty-trash wording on buttons, menu items
+  and links. Generic "delete"/"reset" labels are left to the model's `confirm` rule.
+- **Element outline shows centres** (`at X,Y size WxH`), and ids carry an echoed title
+  (`press #18 "1"`); the client corrects a mixed-up id when the title is unique and refuses otherwise.
+- **`click #ID` is accepted** as `press #ID`.
+- **Frame fence**: the perceiver guarantees that a frame postdates the last synthesized action.
+- **Minimum 180 ms gap** after clicks, key presses and element actions.
+- **Text is typed as real key strokes** for characters on the current keyboard layout, as injected text otherwise.
+- **Guide mode advances on user input followed by a 0.9 s pause** rather than on screen change.
+- **Context rollover at ~90k estimated tokens** (latency is flat up to there), not after a fixed image count.
+- **Stall watchdog** (25 s to first token, 15 s between tokens) and a **retry guard** (a reply restarted by the
+  CLI after text was streamed is discarded).
+- **`ANTHROPIC_*` variables are dropped** from the brain's environment unless `SKYCLAUDE_ALLOW_API_KEY=1`.
+- **Voice** uses a local Whisper model (whisper.cpp) instead of Apple's Speech framework: one permission
+  (microphone) instead of two, and it works for a process started from Terminal.
+- **Bundle layout**: the main binary is `Contents/MacOS/SkyClaudeApp` (the CLI is `skyclaude`; the volume is
+  case-insensitive).

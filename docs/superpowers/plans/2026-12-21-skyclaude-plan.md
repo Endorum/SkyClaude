@@ -13,19 +13,19 @@ The desktop is a single shared resource: only one agent may drive the GUI at a t
 - [x] `feat/dsl`: DSL parser, key normalisation, streaming line parser, task store, trace writer (TDD)
 - [x] `feat/brain`: `ClaudeSession` + stream parser with recorded fixtures, live tests
 - [x] main: agent loop, safety policy, prompts, tests with fakes
-- [ ] `feat/mac`: ScreenCaptureKit perceiver, AX outline, input synthesis, input monitor, hotkey, SkyTestBench, integration script
-- [ ] research: Skydive internals (done), alternatives survey
+- [x] `feat/mac`: ScreenCaptureKit perceiver, AX outline, input synthesis, input monitor, hotkey, SkyTestBench, integration script
+- [x] research: Skydive internals (done), alternatives survey
 
 ## Wave 2 — product
-- [ ] `feat/app`: IPC, CLI, app controller, launcher, status pill, overlay, menu bar, build/sign scripts
-- [ ] main: `skyagent` headless runner + `tests/e2e/run.py` evaluation harness
-- [ ] Merge, wire MacPlatform, visual verification
+- [x] `feat/app`: IPC, CLI, app controller, launcher, status pill, overlay, menu bar, build/sign scripts
+- [x] main: `skyagent` headless runner + `tests/e2e/run.py` evaluation harness
+- [x] Merge, wire MacPlatform, visual verification
 
 ## Wave 3 — quality
-- [ ] E2E evaluation: every scenario ≥3 runs; fix failures at the root (prompt, loop, actuator)
-- [ ] A/B: haiku vs sonnet, with/without AX outline; adopt what measures better
-- [ ] Apply findings from the alternatives survey
-- [ ] Head-to-head timing against the installed Skydive on bench tasks
-- [ ] Claude Code skill + install script; verify by letting a fresh `claude -p` session use it
-- [ ] Voice input (if the microphone grant is available without user interaction)
-- [ ] README, final verification, restore power settings note
+- [x] E2E evaluation: every scenario ≥3 runs; fix failures at the root (prompt, loop, actuator)
+- [x] A/B: haiku vs sonnet, with/without AX outline; adopt what measures better
+- [x] Apply findings from the alternatives survey
+- [x] Head-to-head timing against the installed Skydive on bench tasks
+- [x] Claude Code skill + install script; verify by letting a fresh `claude -p` session use it
+- [x] Voice input (if the microphone grant is available without user interaction)
+- [x] README, final verification, restore power settings note

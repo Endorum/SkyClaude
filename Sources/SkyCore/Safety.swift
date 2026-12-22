@@ -202,7 +202,7 @@ public struct SafetyPolicy: Sendable {
 
 extension Command {
     /// Screen points this command refers to.
-    var points: [Point] {
+    public var points: [Point] {
         switch self {
         case .click(let p, _, _), .move(let p), .scroll(let p, _, _): return [p]
         case .drag(let a, let b): return [a, b]

@@ -8,7 +8,7 @@ Every number here comes from a run on the real desktop; nothing is estimated.
 
 | Layer | What | Where | Result |
 |---|---|---|---|
-| Unit | DSL parser, safety policy, prompts, agent loop with fakes, Claude stream parser (recorded fixtures), task store, IPC, CLI parsing, settings | `./scripts/test.sh` | 251 tests pass (210 SkyCore, 41 SkyMac) |
+| Unit | DSL parser, safety policy, prompts, agent loop with fakes, Claude stream parser (recorded fixtures), task store, IPC, CLI parsing, settings | `./scripts/test.sh` | 270 tests pass (224 SkyCore, 46 SkyMac) |
 | Integration, no model | every actuator primitive and the perceiver against SkyTestBench (clicks, drag, scroll, unicode typing, layout-aware shortcuts, AX press/set, secure field, capture size, change detection, synthetic vs physical input) | `bash tests/integration/run.sh` | 31/31 checks pass |
 | End-to-end, with model | 19 tasks in plain language against SkyTestBench, TextEdit, Calculator, Finder, System Settings and a web form in Safari; outcome checked objectively (bench state file, file system, clipboard, HTTP POST body) — never the agent's own claim | `python3 tests/e2e/run.py -n 3` | 57/57 pass (final run) |
 | UI path | launcher via hotkey, pill states, confirm (strict and countdown), ask, stop (button, hotkey, Esc Esc), busy error, guide overlay position | driven with synthetic input and screenshots | verified, see `docs/screenshots/` |
@@ -42,7 +42,7 @@ Every number here comes from a run on the real desktop; nothing is estimated.
 Total: 57/57. ¹ Includes a fixed 4 s wait for a user who never clicks in this scenario; with a (simulated)
 user clicking, the guide finishes about 3 s after the click.
 
-Earlier full runs of the same suite, for the record: 40/42 → 48/54 → 50/54 → 54/54 → 57/57. Every failure on
+Full runs of the same suite over the night, for the record: 40/42 → 48/54 → 50/54 → 54/54 → 57/57 → 57/57 (the last one after the second round of review fixes). Every failure on
 the way is listed under "Findings that changed the design"; none was fixed by loosening a check.
 
 Cost per task as reported by the CLI: $0.001–0.006 (Haiku); on a subscription this is drawn from the plan's limits.
@@ -72,8 +72,14 @@ Each row is something measured tonight, and what was done about it.
 
 Two independent read-only reviews were run on the finished code (`docs/research/code-review-1.md`,
 `code-review-2.md`). The first found 23 issues, two of them critical (`open_url` accepted any URL scheme;
-element actions could reach an app that was no longer frontmost). All 23 were fixed and covered by tests where
-the logic is testable; the suite above was re-run afterwards.
+element actions could reach an app that was no longer frontmost). The second checked the fixes and found
+no critical issue, 7 important and 13 minor ones (for example: a malformed `confirm` line was skipped instead
+of stopping the batch; answering a confirm with a physical key could be read as a takeover). All findings of
+both rounds were fixed, with tests where the logic is testable, and the end-to-end suite was re-run after each
+round (57/57 both times).
+
+Known remaining gaps from the reviews: Esc Esc during a direct `skyclaude act` batch stops it but is reported
+as "the user took control"; the stop hotkey during `act` was not exercised live.
 
 ## Compared with Skydive
 

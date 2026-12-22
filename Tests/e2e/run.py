@@ -456,6 +456,9 @@ def run_scenario(sc, model, variant, out_dir, rep, max_seconds):
     cmd = [str(BIN / "skyagent"), "run", sc["prompt"], "--model", model, "--mode", sc["mode"], "--json",
            "--trace-dir", str(trace), "--max-seconds", str(max_seconds), "--protect", "com.apple.Terminal", "--confirm", sc["confirm"]]
     cmd += list(sc["args"])
+    if "--memory-dir" not in sc["args"]:
+        # The real app always has a memory; give every run its own empty one so runs cannot teach each other.
+        cmd += ["--memory-dir", str(trace / "memory")]
     if sc["mode"] == "guide":
         cmd += ["--guide-wait", "4"]
     if variant == "no-ax":

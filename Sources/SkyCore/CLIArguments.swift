@@ -13,14 +13,18 @@ public struct RunOptions: Equatable, Sendable {
     public var maxSeconds: Double = 600
     public var quiet = false
     public var allowTerminal = false
+    /// Hands-free: questions are spoken and answered by voice, the result is read out.
+    public var voice = false
     public init(prompt: String) { self.prompt = prompt }
 
     /// The request sent to the app. The terminal hosting the caller is protected unless `--allow-terminal` was given.
     public func taskRequest(environment: [String: String]) -> TaskRequest {
         var protected: [String] = []
         if !allowTerminal, let terminal = CLIEnvironment.hostTerminalBundleID(environment) { protected.append(terminal) }
-        return TaskRequest(prompt: prompt, mode: mode, model: model, maxTurns: maxTurns, maxSeconds: maxSeconds,
-                           confirmPolicy: confirm, protectedBundleIDs: protected)
+        var request = TaskRequest(prompt: prompt, mode: mode, model: model, maxTurns: maxTurns, maxSeconds: maxSeconds,
+                                  confirmPolicy: confirm, protectedBundleIDs: protected)
+        if voice { request.voice = true }
+        return request
     }
 }
 
@@ -157,6 +161,7 @@ public enum CLIParser {
                 case "--no-wait": o.noWait = true
                 case "--quiet", "-q": o.quiet = true
                 case "--allow-terminal": o.allowTerminal = true
+                case "--voice": o.voice = true
                 default: throw scanner.unknown(opt)
                 }
             }
@@ -337,6 +342,7 @@ public enum CLIHelp {
       --max-seconds S          Give up after S seconds (default 600)
       --json                   Print only the final result as JSON on stdout (progress goes to stderr)
       --quiet                  No progress output
+      --voice                  Hands-free: questions are read aloud and answered by voice, the result is spoken
       --no-wait                Start the task and return immediately
       --allow-terminal         Let the agent operate the terminal this command runs in (protected by default)
 

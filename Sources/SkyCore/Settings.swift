@@ -36,6 +36,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var voiceAutoSubmit: Bool = true
     /// "auto", "de" or "en".
     public var voiceLanguage: String = "auto"
+    /// When questions are spoken and answered by voice: "auto" (tasks started by voice), "always", "never".
+    public var voiceReplies: VoiceReplies = .auto
     /// Where the user dragged the status pill (top-centre of the pill, top-left screen coordinates). nil = default spot.
     public var pillPosition: Point?
 
@@ -47,7 +49,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
 
     private enum Key: String, CodingKey {
         case hotkey, stopHotkey, defaultMode, defaultModel, confirmMode, countdownSeconds, speed, showEdgeGlow, speakReplies, pillPosition
-        case voiceEnabled, voiceAutoSubmit, voiceLanguage
+        case voiceEnabled, voiceAutoSubmit, voiceLanguage, voiceReplies
     }
 
     public init(from decoder: Decoder) throws {
@@ -66,6 +68,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         voiceEnabled = value(.voiceEnabled, d.voiceEnabled)
         voiceAutoSubmit = value(.voiceAutoSubmit, d.voiceAutoSubmit)
         voiceLanguage = value(.voiceLanguage, d.voiceLanguage)
+        voiceReplies = value(.voiceReplies, d.voiceReplies)
         pillPosition = (try? c.decodeIfPresent(Point.self, forKey: .pillPosition)) ?? nil
         normalize()
     }

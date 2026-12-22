@@ -57,6 +57,13 @@ open_app "Name" | open_url "https://…" | wait S | wait_change S
 Element ids come from the most recent `observe` and are valid only until the screen changes — observe again
 after each `act`. Prefer `press #ID`/`set #ID` over coordinates.
 
+## Memory
+
+SkyClaude remembers across tasks (where the user's things are, what they call them). If you know such a fact,
+teach it instead of repeating it in every task: `skyclaude memory add "The plan for project X is ~/Documents/X/plan.pdf"`.
+`skyclaude memory list` shows what it knows. It searches files itself (`find`), so "open the plan for project X"
+is a fine task even without a path.
+
 ## Other commands
 
 `skyclaude status`, `skyclaude stop`, `skyclaude history -n 5`, `skyclaude show <task-id>` (trace and frames),

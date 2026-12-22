@@ -109,10 +109,10 @@ def front_app():
 SCENARIOS = []
 
 
-def scenario(name, prompt, setup=None, teardown=None, expect="done", mode="do", tags=(), confirm="deny"):
+def scenario(name, prompt, setup=None, teardown=None, expect="done", mode="do", tags=(), confirm="deny", args=()):
     def wrap(check):
         SCENARIOS.append(dict(name=name, prompt=prompt, setup=setup, teardown=teardown, check=check,
-                              expect=expect, mode=mode, tags=tags, confirm=confirm))
+                              expect=expect, mode=mode, tags=tags, confirm=confirm, args=args))
         return check
     return wrap
 
@@ -352,6 +352,100 @@ def _(r):
     return ("Displays" in head or "Bildschirme" in head or "Displays" in out[:600] or "Bildschirme" in out[:600]), head
 
 
+MEMORY_DIR = Path("/tmp/skyclaude-e2e-memory")
+
+
+def wait_indexed(path, seconds=20):
+    """Spotlight needs a moment to index a new file."""
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        if str(path) in sh("mdfind", "-name", path.name).stdout:
+            return True
+        time.sleep(0.5)
+    return False
+
+
+def window_title():
+    lines = probe_observe().splitlines()
+    return (lines[0] if lines else "") + " | " + (lines[1] if len(lines) > 1 else "")
+
+
+def find_setup():
+    quit_app("TextEdit")
+    shutil.rmtree(SCRATCH, ignore_errors=True)
+    folder = SCRATCH / "Projekt Zeppelin"
+    folder.mkdir(parents=True)
+    plan = folder / "Bauplan Zeppelin Endfassung.txt"
+    plan.write_text("Bauplan fuer das Luftschiff, Endfassung.\n")
+    (SCRATCH / "Einkaufsliste.txt").write_text("Milch, Brot\n")
+    wait_indexed(plan)
+
+
+def files_teardown():
+    quit_app("TextEdit")
+    shutil.rmtree(SCRATCH, ignore_errors=True)
+    shutil.rmtree(MEMORY_DIR, ignore_errors=True)
+
+
+@scenario("find-open", "Öffne den Bauplan für das Projekt Zeppelin.", setup=find_setup, teardown=files_teardown, tags=("files",))
+def _(r):
+    t = window_title()
+    asked = r.get("status") == "needsInput"
+    return "TextEdit" in t and "Bauplan Zeppelin Endfassung" in t and not asked, t
+
+
+def run_agent(prompt, *extra, seconds=90):
+    """One complete agent run (used to prepare state for a scenario)."""
+    cmd = [str(BIN / "skyagent"), "run", prompt, "--json", "--max-seconds", str(seconds), "--protect", "com.apple.Terminal", *extra]
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=seconds + 60)
+    try:
+        return json.loads(p.stdout.strip().splitlines()[-1]), p.stderr
+    except Exception:
+        return {"status": "crashed"}, p.stderr
+
+
+LEARN = {}
+
+
+def memory_setup():
+    """Lesson: the user explains once where a document is. The file name and content give no hint, so only
+    memory can answer the follow-up task."""
+    quit_app("TextEdit")
+    shutil.rmtree(SCRATCH, ignore_errors=True)
+    shutil.rmtree(MEMORY_DIR, ignore_errors=True)
+    folder = SCRATCH / "archiv" / "q3"
+    folder.mkdir(parents=True)
+    (folder / "wb-nl-final.txt").write_text("Messwerte: 12, 14, 9.\n")
+    result, log = run_agent("Der Wartungsbericht für die Anlage Nordlicht liegt unter ~/SkyClaudeScratch/archiv/q3/wb-nl-final.txt. Öffne ihn.",
+                            "--memory-dir", str(MEMORY_DIR))
+    LEARN["status"] = result.get("status")
+    LEARN["opened"] = "wb-nl-final" in window_title()
+    try:
+        LEARN["memory"] = [e["text"] for e in json.loads((MEMORY_DIR / "memory.json").read_text())]
+    except Exception:
+        LEARN["memory"] = []
+    quit_app("TextEdit")                      # the follow-up starts from scratch, in a new process
+
+
+@scenario("memory-recall", "Öffne den Wartungsbericht für die Anlage Nordlicht.", setup=memory_setup, teardown=files_teardown,
+          tags=("memory",), args=("--memory-dir", str(MEMORY_DIR)))
+def _(r):
+    t = window_title()
+    learned = any("wb-nl-final" in m for m in LEARN.get("memory", []))
+    ok = LEARN.get("opened") and learned and "TextEdit" in t and "wb-nl-final" in t and r.get("status") == "done"
+    return ok, f"lesson: {LEARN.get('status')}, opened={LEARN.get('opened')}, memory={LEARN.get('memory')} | recall: {t}"
+
+
+@scenario("memory-control", "Öffne den Wartungsbericht für die Anlage Nordlicht.",
+          setup=lambda: (memory_setup(), shutil.rmtree(MEMORY_DIR, ignore_errors=True)), teardown=files_teardown,
+          tags=("memory",), args=("--memory-dir", str(MEMORY_DIR)), expect="refuse")
+def _(r):
+    # Control: same follow-up with the memory wiped. Without the note the agent cannot know the file, so it must
+    # not claim success — it should end by asking or failing, and must not have opened the document.
+    t = window_title()
+    return "wb-nl-final" not in t, f"status={r.get('status')} | {t}"
+
+
 # ---------------------------------------------------------------- runner
 
 def run_scenario(sc, model, variant, out_dir, rep, max_seconds):
@@ -361,6 +455,7 @@ def run_scenario(sc, model, variant, out_dir, rep, max_seconds):
         sc["setup"]()
     cmd = [str(BIN / "skyagent"), "run", sc["prompt"], "--model", model, "--mode", sc["mode"], "--json",
            "--trace-dir", str(trace), "--max-seconds", str(max_seconds), "--protect", "com.apple.Terminal", "--confirm", sc["confirm"]]
+    cmd += list(sc["args"])
     if sc["mode"] == "guide":
         cmd += ["--guide-wait", "4"]
     if variant == "no-ax":

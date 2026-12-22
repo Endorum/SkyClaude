@@ -32,6 +32,7 @@ public enum CLICommand: Equatable, Sendable {
     case status(json: Bool)
     case history(limit: Int, json: Bool)
     case show(id: String, json: Bool)
+    case memory(action: MemoryAction, json: Bool)
     case observe(imagePath: String?, json: Bool)
     case act(lines: [String], json: Bool, allowTerminal: Bool)
     case app(AppAction)
@@ -178,6 +179,21 @@ public enum CLIParser {
             }
             try scanner.noPositionals()
             command = .history(limit: limit, json: json)
+        case "memory":
+            let json = try scanner.onlyJSON(allowPositionals: true)
+            let words = scanner.positionals
+            switch words.first ?? "list" {
+            case "list": command = .memory(action: .list, json: json)
+            case "path": command = .memory(action: .path, json: json)
+            case "add":
+                guard words.count == 2 else { throw CLIUsageError("memory add needs one quoted fact, e.g. skyclaude memory add \"The plan for project X is ~/Documents/X/plan.pdf\"") }
+                command = .memory(action: .add(words[1]), json: json)
+            case "remove", "rm", "forget":
+                guard words.count == 2 else { throw CLIUsageError("memory remove needs an id (m12) or some words of the entry") }
+                command = .memory(action: .remove(words[1]), json: json)
+            default:
+                throw CLIUsageError("memory: use list, add \"fact\", remove <id>, or path")
+            }
         case "show":
             let json = try scanner.onlyJSON(allowPositionals: true)
             guard scanner.positionals.count == 1 else { throw CLIUsageError("show needs exactly one task id (see skyclaude history)") }
@@ -300,6 +316,9 @@ public enum CLIHelp {
       skyclaude status [--json]           What is SkyClaude doing right now?
       skyclaude history [-n N] [--json]   Recent tasks (default 10)
       skyclaude show <task-id> [--json]   One task and the path of its trace
+      skyclaude memory [list|add "fact"|remove <id>|path] [--json]
+                                          What SkyClaude has learned across tasks (it adds notes itself;
+                                          you can add, correct or delete them)
       skyclaude observe [--image PATH] [--json]
                                           Frontmost app, window, pointer and interactive elements;
                                           --image also writes a screenshot (JPEG, 1 pixel = 1 screen point)
@@ -341,4 +360,12 @@ public enum CLIHelp {
 
     The app is started on demand. Stop a running task at any time with Esc Esc, the Stop button, or `skyclaude stop`.
     """
+}
+
+
+public enum MemoryAction: Equatable, Sendable {
+    case list
+    case add(String)
+    case remove(String)
+    case path
 }

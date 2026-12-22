@@ -68,6 +68,8 @@ final class AppController: NSObject, NSApplicationDelegate, AgentUI {
 
     var isBusy: Bool { current != nil }
     var isDemo: Bool { options.demo }
+    /// Long-term memory shared by all tasks (a JSON file the user can read and edit).
+    lazy var memory = MemoryStore(directory: options.dataDir.appendingPathComponent("memory", isDirectory: true))
     var currentStatus: IPCTaskStatus? {
         current.map { IPCTaskStatus(id: $0.id, prompt: $0.request.prompt, mode: $0.request.mode, model: $0.request.model,
                                     turns: $0.turns, seconds: Date().timeIntervalSince($0.startedAt)) }
@@ -369,7 +371,8 @@ final class AppController: NSObject, NSApplicationDelegate, AgentUI {
         platform.speed = settings.speed.factor
 
         let loop = AgentLoop(perceiver: platform.perceiver, actuator: platform.actuator, makeBrain: makeBrain, ui: self,
-                             activity: platform.activity, safety: SafetyPolicy(), config: config) { [weak self] event in
+                             activity: platform.activity, safety: SafetyPolicy(), config: config,
+                             memory: memory, search: isDemo ? nil : SpotlightSearch()) { [weak self] event in
             sink.handle(event)
             DispatchQueue.main.async { self?.handleEvent(event, taskID: id) }
         }
@@ -515,6 +518,13 @@ final class AppController: NSObject, NSApplicationDelegate, AgentUI {
     }
 
     // MARK: - Menu actions
+
+    /// Opens the memory file in the default editor (creating an empty one first, so there is something to open).
+    func openMemory() {
+        let url = memory.fileURL
+        if !FileManager.default.fileExists(atPath: url.path) { try? "[]\n".write(to: url, atomically: true, encoding: .utf8) }
+        NSWorkspace.shared.open(url)
+    }
 
     func openLogsFolder() {
         NSWorkspace.shared.open(options.logURL.deletingLastPathComponent())

@@ -23,6 +23,15 @@ skyclaude run "Open TextEdit and write a haiku about parachutes"
 - **From Claude Code:** the `skyclaude` skill (installed to `~/.claude/skills/skyclaude`) tells Claude when and
   how to delegate GUI work: `skyclaude run "…" --json`, or step by step with `skyclaude observe` / `skyclaude act`.
 
+### It learns
+
+SkyClaude keeps a long-term memory at `~/Library/Application Support/SkyClaude/memory/memory.json`. When you
+explain something once ("the building plan for project X is in …"), or it had to search or ask, it writes a
+one-line note (`remember`), and every later task starts with the relevant notes. Names it does not know are
+looked up first — memory, then a Spotlight file search (`find`), then asking. Inspect or correct it with
+`skyclaude memory list`, `skyclaude memory add "…"`, `skyclaude memory remove m3`, or the menu bar item
+"Gedächtnis öffnen". Passwords and codes are refused.
+
 ### Permissions
 
 SkyClaude needs Accessibility and Screen Recording. Started from a terminal (`skyclaude …`), it runs as a child

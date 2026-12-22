@@ -130,6 +130,28 @@ case .history(let limit, let json):
     else if records.isEmpty { out.write("No tasks yet.") }
     else { records.forEach { out.write(out.recordLine($0)) } }
 
+case .memory(let action, let json):
+    // The memory is a plain JSON file; the CLI reads and writes it directly (the app re-reads it for every task).
+    let memory = MemoryStore(directory: IPCPaths.supportDirectory.appendingPathComponent("memory", isDirectory: true))
+    switch action {
+    case .list:
+        let entries = memory.all()
+        if json { out.json(entries) }
+        else if entries.isEmpty { out.write("Memory is empty. SkyClaude adds notes as it learns; you can add one with: skyclaude memory add \"…\"") }
+        else { entries.forEach { out.write("[\($0.id)] \($0.text)") } }
+    case .add(let fact):
+        do {
+            let saved = try memory.remember(fact, source: "user")
+            out.write("\(saved.isNew ? "Saved" : "Updated") [\(saved.entry.id)] \(saved.entry.text)")
+        } catch { out.error("\(error)"); exit(1) }
+    case .remove(let key):
+        let removed = memory.forget(key)
+        if removed.isEmpty { out.error("No memory entry matches \(key)."); exit(1) }
+        removed.forEach { out.write("Removed [\($0.id)] \($0.text)") }
+    case .path:
+        out.write(memory.fileURL.path)
+    }
+
 case .show(let id, let json):
     struct Shown: Encodable { var task: TaskRecord; var tracePath: String }
     let shown: Shown

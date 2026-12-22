@@ -2,7 +2,7 @@
 // Used by the end-to-end evaluation harness and for debugging; the app uses the same loop.
 //
 //   skyagent run "task" [--model haiku] [--mode do|guide] [--confirm allow|deny] [--max-turns N]
-//                       [--max-seconds S] [--trace-dir DIR] [--json] [--speed X] [--no-ax] [--protect BUNDLE_ID]
+//                       [--max-seconds S] [--trace-dir DIR] [--json] [--speed X] [--no-ax] [--protect BUNDLE_ID] [--memory-dir DIR]
 
 import AppKit
 import Foundation
@@ -33,6 +33,7 @@ var maxTurns = 40, maxSeconds = 240.0, traceDir: String?, json = false, speed = 
 var protected: [String] = []
 var guideWait: Double?
 var contextBudget: Int?
+var memoryDir: String?
 while !args.isEmpty {
     let flag = args.removeFirst()
     func value() -> String { guard !args.isEmpty else { usage() }; return args.removeFirst() }
@@ -49,6 +50,7 @@ while !args.isEmpty {
     case "--protect": protected.append(value())
     case "--guide-wait": guideWait = Double(value())
     case "--context-budget": contextBudget = Int(value())
+    case "--memory-dir": memoryDir = value()
     default: usage()
     }
 }
@@ -102,7 +104,9 @@ Task {
     let perceiver: Perceiver = noAX ? NoOutlinePerceiver(guarded) : guarded
 
     let loop = AgentLoop(perceiver: perceiver, actuator: actuator, makeBrain: { ClaudeSession(config: $0) },
-                         ui: ConsoleUI(), activity: monitor, config: config, onEvent: { event in
+                         ui: ConsoleUI(), activity: monitor, config: config,
+                         memory: memoryDir.map { MemoryStore(directory: URL(fileURLWithPath: $0, isDirectory: true)) },
+                         search: SpotlightSearch(), onEvent: { event in
         switch event {
         case .taskStarted(let id, let request):
             trace?.log("task", ["id": id, "prompt": request.prompt, "model": request.model, "mode": request.mode.rawValue])

@@ -47,17 +47,22 @@ public final class AgentLoop: @unchecked Sendable {
     private let safety: SafetyPolicy
     private let config: AgentConfig
     private let onEvent: @Sendable (AgentEvent) -> Void
+    private let memory: MemoryStore?
+    private let search: FileSearcher?
 
     private let lock = NSLock()
     private var stopRequested = false
     private var runningTask: Task<TaskResult, Never>?
     private var promptAnsweredAt = Date.distantPast      // touched only from the loop's task
+    private var taskID = ""                               // touched only from the loop's task
 
     public init(perceiver: Perceiver, actuator: Actuator, makeBrain: @escaping @Sendable (BrainConfig) -> Brain,
                 ui: AgentUI, activity: UserActivitySource? = nil, safety: SafetyPolicy = SafetyPolicy(),
-                config: AgentConfig = AgentConfig(), onEvent: @escaping @Sendable (AgentEvent) -> Void = { _ in }) {
+                config: AgentConfig = AgentConfig(), memory: MemoryStore? = nil, search: FileSearcher? = nil,
+                onEvent: @escaping @Sendable (AgentEvent) -> Void = { _ in }) {
         self.perceiver = perceiver; self.actuator = actuator; self.makeBrain = makeBrain; self.ui = ui
         self.activity = activity; self.safety = safety; self.config = config; self.onEvent = onEvent
+        self.memory = memory; self.search = search
     }
 
     /// Runs one task to completion. Call `stop()` from anywhere to end it early.
@@ -108,6 +113,7 @@ public final class AgentLoop: @unchecked Sendable {
         var stall = 0, guideIdle = 0, brainFailures = 0
         var final: (TaskStatus, String)?
 
+        taskID = id
         onEvent(.taskStarted(id: id, request: request))
 
         while final == nil {
@@ -137,7 +143,9 @@ public final class AgentLoop: @unchecked Sendable {
             onEvent(.turnStarted(turn: turns))
             let text = Prompts.turnMessage(task: needTask ? request.prompt : nil,
                                            history: needTask ? Array(log.suffix(config.historyOnRollover)) : [],
-                                           results: needTask ? [] : results, notes: notes, observation: obs)
+                                           results: needTask ? [] : results, notes: notes, observation: obs,
+                                           context: needTask ? Prompts.contextLine() : nil,
+                                           memory: needTask ? memory?.relevant(to: request.prompt) : nil)
             needTask = false
             notes = []
             onEvent(.observed(turn: turns, observation: obs, message: text))
@@ -301,6 +309,27 @@ public final class AgentLoop: @unchecked Sendable {
             }
         case .circle, .highlight, .arrow, .label, .clear:
             await ui.overlay(command); record(raw, "ok", &turn); turn.effects += 1
+        case .remember(let fact):
+            guard let memory else { record(raw, "error: long-term memory is not available in this run", &turn); return }
+            do {
+                let saved = try memory.remember(fact, source: taskID)
+                record(raw, saved.isNew ? "ok: saved as [\(saved.entry.id)]" : "ok: updated [\(saved.entry.id)]", &turn)
+                turn.effects += 1
+            } catch {
+                record(raw, "error: \(error)", &turn)          // not fatal for the batch
+            }
+        case .forget(let key):
+            guard let memory else { record(raw, "error: long-term memory is not available in this run", &turn); return }
+            let removed = memory.forget(key)
+            record(raw, removed.isEmpty ? "error: no memory entry matches \(Prompts.quote(key))"
+                                        : "ok: removed " + removed.map { "[\($0.id)]" }.joined(separator: " "), &turn)
+            turn.effects += 1
+        case .find(let query):
+            guard let search else { record(raw, "error: file search is not available in this run", &turn); turn.end = .look; return }
+            let hits = await search.search(query, limit: 12)
+            record(raw, Prompts.describe(hits: hits, query: query), &turn)
+            turn.effects += 1
+            turn.end = .look                                 // the matches are delivered with the next turn
         case .wait(let s):
             try? await Task.sleep(nanoseconds: UInt64(max(0, s) * 1_000_000_000)); record(raw, "ok", &turn); turn.effects += 1
         case .waitChange(let s):

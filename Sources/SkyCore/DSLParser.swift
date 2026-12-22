@@ -307,6 +307,22 @@ public extension Command {
             return .openApp(try a.quotedString())
         case "openurl":
             return .openURL(try a.quotedString())
+        case "find":
+            return .find(try a.quotedString())
+        case "openfile":
+            return .openFile(try a.quotedString())
+        case "reveal":
+            return .reveal(try a.quotedString())
+        case "remember":
+            return .remember(try a.quotedString())
+        case "forget":
+            // `forget m12`, `forget [m12]` or `forget "some words"`
+            let bare = a.rest.trimmingCharacters(in: .whitespaces)
+            if bare.range(of: #"^\[?#?m\d+\]?$"#, options: [.regularExpression, .caseInsensitive]) != nil {
+                a.rest = ""
+                return .forget(bare.trimmingCharacters(in: CharacterSet(charactersIn: "[]#")).lowercased())
+            }
+            return .forget(try a.quotedString())
         case "wait", "waitchange":
             let v = try a.numbers(1, what: "seconds", allowNegative: true)[0]
             a.skipSpaces()
@@ -372,6 +388,11 @@ public extension Command {
         case let .focus(id): return "focus #\(id)"
         case let .openApp(n): return "open_app \(jsonQuoted(n))"
         case let .openURL(u): return "open_url \(jsonQuoted(u))"
+        case let .find(q): return "find \(jsonQuoted(q))"
+        case let .openFile(p): return "open_file \(jsonQuoted(p))"
+        case let .reveal(p): return "reveal \(jsonQuoted(p))"
+        case let .remember(t): return "remember \(jsonQuoted(t))"
+        case let .forget(k): return k.range(of: #"^m\d+$"#, options: .regularExpression) != nil ? "forget \(k)" : "forget \(jsonQuoted(k))"
         case let .wait(s): return "wait \(num(s))"
         case let .waitChange(s): return "wait_change \(num(s))"
         case let .circle(p, r, l): return "circle \(pt(p)) \(num(r))\(opt(l))"
@@ -405,6 +426,11 @@ private let usages: [String: String] = [
     "focus": "focus #ID",
     "openapp": "open_app \"Name\"",
     "openurl": "open_url \"https://…\"",
+    "find": "find \"words\"",
+    "openfile": "open_file \"/path/to/file\"",
+    "reveal": "reveal \"/path/to/file\"",
+    "remember": "remember \"fact\"",
+    "forget": "forget m12",
     "wait": "wait S",
     "waitchange": "wait_change S",
     "circle": "circle X,Y R \"label\"",

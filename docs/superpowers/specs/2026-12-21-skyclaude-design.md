@@ -156,3 +156,8 @@ Decisions that differ from or add to the text above, each backed by a measuremen
 - **Bundle layout**: the main binary is `Contents/MacOS/SkyClaudeApp` (the CLI is `skyclaude`; the volume is
   case-insensitive).
 - **Launcher hotkey is `ctrl+space`** (changed on the user's request on 2026-12-22: SkyClaude replaces Skydive, which is switched off).
+- **Long-term memory and file search** (added 2026-12-22 on the user's request): commands `remember`, `forget`,
+  `find`, `open_file`, `reveal`; a JSON memory file whose relevant entries plus a context line (date, home folder,
+  system language) open every task; rule "memory → find → Spotlight → ask". `open_file` refuses anything that
+  runs code; credential folders are off limits. Verified end to end: explain once, recall in a new session
+  without asking; control run without memory has to ask.

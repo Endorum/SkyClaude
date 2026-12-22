@@ -109,6 +109,10 @@ public final class MacActuator: Actuator, @unchecked Sendable {
             try await openApp(name)
         case .openURL(let url):
             try await openURL(url)
+        case .openFile(let path):
+            try await openFile(path)
+        case .reveal(let path):
+            try await reveal(path)
         default:
             throw ActionError("not an action command")
         }
@@ -502,5 +506,23 @@ public final class MacActuator: Actuator, @unchecked Sendable {
     private func openURL(_ text: String) async throws {
         let url = try LaunchTarget.webURL(text)
         guard NSWorkspace.shared.open(url) else { throw ActionError("could not open \(text)") }
+    }
+
+    /// Opens a document or folder with its default app. Refuses anything that would run code (the same rule
+    /// as `FilePolicy` in SkyCore, enforced here as well).
+    private func openFile(_ text: String) async throws {
+        let path = FilePolicy.expand(text)
+        if let reason = FilePolicy.refusal(forOpening: path) { throw ActionError(reason) }
+        guard FileManager.default.fileExists(atPath: path) else { throw ActionError("no such file or folder: \(text)") }
+        guard NSWorkspace.shared.open(URL(fileURLWithPath: path)) else { throw ActionError("could not open \(text)") }
+        try await pause(0.35)
+    }
+
+    private func reveal(_ text: String) async throws {
+        let path = FilePolicy.expand(text)
+        if let reason = FilePolicy.refusal(forRevealing: path) { throw ActionError(reason) }
+        guard FileManager.default.fileExists(atPath: path) else { throw ActionError("no such file or folder: \(text)") }
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+        try await pause(0.35)
     }
 }

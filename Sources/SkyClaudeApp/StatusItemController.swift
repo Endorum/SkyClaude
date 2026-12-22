@@ -142,6 +142,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             menu.addItem(demo)
         }
 
+        add(Lang.current.pick("Open Memory (what SkyClaude has learned)…", "Gedächtnis öffnen (was SkyClaude gelernt hat)…"), #selector(memoryAction))
         add(Strings.menuLogs, #selector(logsAction))
         menu.addItem(.separator())
         let quit = add(Strings.menuQuit, #selector(quitAction))
@@ -195,6 +196,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     @objc private func askAction() { app.showLauncher() }
     @objc private func stopAction() { app.stopTask(reason: "menu") }
     @objc private func logsAction() { app.openLogsFolder() }
+    @objc private func memoryAction() { app.openMemory() }
     @objc private func quitAction() { app.requestQuit(reason: "menu") }
     @objc private func toggleGlow() { app.updateSettings { $0.showEdgeGlow.toggle() } }
 

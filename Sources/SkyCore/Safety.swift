@@ -87,7 +87,12 @@ public struct SafetyPolicy: Sendable {
         }
 
         // Leaving an app is always possible.
-        let leaves: Bool = { if case .openApp = command { return true }; if case .openURL = command { return true }; return false }()
+        let leaves: Bool = {
+            switch command {
+            case .openApp, .openURL, .openFile, .reveal: return true
+            default: return false
+            }
+        }()
 
         if !leaves {
             if forbiddenBundleIDs.contains(live.bundleID) {
@@ -122,6 +127,10 @@ public struct SafetyPolicy: Sendable {
             guard lower.hasPrefix("https://") || lower.hasPrefix("http://") else {
                 return .deny("open_url only opens http and https links")
             }
+        case .openFile(let path):
+            if let reason = FilePolicy.refusal(forOpening: FilePolicy.expand(path)) { return .deny(reason) }
+        case .reveal(let path):
+            if let reason = FilePolicy.refusal(forRevealing: FilePolicy.expand(path)) { return .deny(reason) }
         case .openApp(let name):
             if name.contains("/") || name.contains("..") || name.hasPrefix("~") || name.hasPrefix(".") {
                 return .deny("open_app takes an application name, not a path")
@@ -220,4 +229,50 @@ extension Command {
 
     /// Where the agent cursor will be for this command (first point), if any.
     public var targetPoint: Point? { points.first }
+}
+
+
+/// What `open_file` and `reveal` may touch. Opening must never run code; neither may go into credential stores.
+public enum FilePolicy {
+    /// File types that execute something when opened.
+    static let executableExtensions: Set<String> = [
+        "app", "command", "tool", "sh", "zsh", "bash", "fish", "csh", "ksh", "terminal", "scpt", "scptd", "applescript",
+        "workflow", "action", "shortcut", "pkg", "mpkg", "dmg", "jar", "py", "rb", "pl", "php", "js", "jse", "osascript",
+        "prefpane", "kext", "plugin", "bundle", "saver", "qlgenerator", "mobileconfig", "inetloc", "fileloc", "webloc",
+        "url", "terminalprofile", "itermcolors", "service", "safariextz", "xpi", "crx", "exe", "bat", "cmd", "ps1",
+    ]
+
+    /// Folders that hold credentials or keys.
+    static let privateFolders = ["/.ssh", "/.gnupg", "/.aws", "/.kube", "/.config/gcloud", "/.docker", "/.netrc",
+                                 "/Library/Keychains", "/Library/Cookies", "/.password-store"]
+
+    /// Expands `~` and removes `..`/`.` components.
+    public static func expand(_ path: String) -> String {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ((trimmed as NSString).expandingTildeInPath as NSString).standardizingPath
+    }
+
+    /// nil when the (already expanded) path may be opened; otherwise the reason for the model.
+    public static func refusal(forOpening path: String) -> String? {
+        if let r = refusal(forRevealing: path) { return r }
+        let ext = (path as NSString).pathExtension.lowercased()
+        if executableExtensions.contains(ext) {
+            return "open_file does not open .\(ext) files because that would run code; use open_app for applications, or reveal to show the file in Finder"
+        }
+        var isDirectory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), !isDirectory.boolValue,
+           FileManager.default.isExecutableFile(atPath: path) {
+            return "open_file does not open executable files; use reveal to show it in Finder"
+        }
+        return nil
+    }
+
+    public static func refusal(forRevealing path: String) -> String? {
+        guard path.hasPrefix("/") else { return "give the full path, starting with / or ~" }
+        let lower = path.lowercased()
+        for folder in privateFolders where lower.contains(folder.lowercased()) {
+            return "that location holds credentials; SkyClaude does not go there"
+        }
+        return nil
+    }
 }

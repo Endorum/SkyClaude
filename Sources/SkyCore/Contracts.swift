@@ -47,6 +47,13 @@ public enum Command: Equatable, Sendable {
     case openURL(String)
     case wait(Double)
     case waitChange(Double)
+    // files
+    case find(String)                                     // Spotlight search; results come back as text
+    case openFile(String)                                 // open a document or folder with its default app
+    case reveal(String)                                   // show a file or folder in Finder
+    // long-term memory
+    case remember(String)
+    case forget(String)                                   // memory id ("m12") or text
     // guide overlays
     case circle(Point, radius: Double, label: String?)
     case highlight(Rect, label: String?)
@@ -64,7 +71,7 @@ public enum Command: Equatable, Sendable {
     /// Commands after which the client must stop executing the current reply and start a new turn.
     public var endsTurn: Bool {
         switch self {
-        case .look, .done, .fail, .ask: return true
+        case .look, .done, .fail, .ask, .find: return true      // find: the results arrive with the next turn
         default: return false
         }
     }
@@ -80,7 +87,7 @@ public enum Command: Equatable, Sendable {
     /// Commands that synthesize input or otherwise change the machine (subject to safety checks and user-interrupt).
     public var isAction: Bool {
         switch self {
-        case .click, .move, .drag, .scroll, .type, .key, .press, .set, .focus, .openApp, .openURL: return true
+        case .click, .move, .drag, .scroll, .type, .key, .press, .set, .focus, .openApp, .openURL, .openFile, .reveal: return true
         default: return false
         }
     }
@@ -185,6 +192,22 @@ public protocol Actuator: AnyObject, Sendable {
     func perform(_ command: Command) async throws
     /// Releases any held buttons/modifiers. Called on abort.
     func releaseAll() async
+}
+
+// MARK: - File search
+
+public struct FileHit: Equatable, Codable, Sendable {
+    public var path: String          // absolute
+    public var isFolder: Bool
+    public var modified: Date?
+    public init(path: String, isFolder: Bool, modified: Date? = nil) {
+        self.path = path; self.isFolder = isFolder; self.modified = modified
+    }
+}
+
+public protocol FileSearcher: AnyObject, Sendable {
+    /// Best matches for a free-text query (file and folder names first, then contents), most relevant first.
+    func search(_ query: String, limit: Int) async -> [FileHit]
 }
 
 // MARK: - Brain

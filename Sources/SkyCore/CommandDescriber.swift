@@ -91,6 +91,16 @@ public enum CommandDescriber {
         case let .openURL(url):
             let host = URL(string: url)?.host ?? url
             return lang.pick("Opening ", "Öffne ") + truncate(host.hasPrefix("www.") ? String(host.dropFirst(4)) : host, 36)
+        case let .find(query):
+            return lang.pick("Searching for ", "Suche nach ") + quoted(query)
+        case let .openFile(path):
+            return lang.pick("Opening ", "Öffne ") + truncate((path as NSString).lastPathComponent, 36)
+        case let .reveal(path):
+            return lang.pick("Showing ", "Zeige ") + truncate((path as NSString).lastPathComponent, 36)
+        case .remember:
+            return lang.pick("Making a note", "Merke mir das")
+        case .forget:
+            return lang.pick("Dropping a note", "Vergesse eine Notiz")
         case .wait:
             return lang.pick("Waiting", "Warte")
         case .waitChange:

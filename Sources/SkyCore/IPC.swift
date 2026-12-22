@@ -572,6 +572,9 @@ public final class IPCServer: @unchecked Sendable {
 
     private func acceptLoop(_ fd: Int32) {
         while true {
+            // After stop() the descriptor number may already belong to someone else: never accept on it again.
+            lock.lock(); let listening = listenFD == fd; lock.unlock()
+            guard listening else { return }
             let client = accept(fd, nil, nil)
             if client < 0 {
                 if errno == EINTR { continue }

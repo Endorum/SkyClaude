@@ -100,7 +100,7 @@ case .run(let options):
 case .stop:
     guard appIsRunning else { out.write("SkyClaude is not running."); exit(CLIExit.done) }
     let response = call(IPCRequest(op: .stop))
-    out.write(response.taskId != nil ? "Stopping task \(response.taskId!)." : "No task is running.")
+    out.write(response.taskId == nil ? "No task is running." : response.taskId == "direct actions" ? "Stopping direct actions." : "Stopping task \(response.taskId!).")
 
 case .status(let json):
     struct Status: Encodable { var running: Bool; var phase: AgentPhase?; var task: IPCTaskStatus? }

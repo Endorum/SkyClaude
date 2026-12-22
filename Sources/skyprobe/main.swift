@@ -281,6 +281,7 @@ func cmdFPS() async -> Int32 {
         try? await Task.sleep(nanoseconds: 16_000_000)
     }
     let fps = Double(perceiver.frameCount - f0) / (now() - t0)
+    let latency = perceiver.lastFrameLatency          // capture (presentation time) → arrival, last stream frame
     if wiggle { try? await actuator.perform(.move(Point(x: Double(origin.x), y: Double(origin.y)))) }
     var frame = 0.0, jpeg = 0.0, ax = 0.0, total = 0.0, bytes = 0, elements = 0
     let n = 10
@@ -296,7 +297,7 @@ func cmdFPS() async -> Int32 {
     out(jsonString([
         "fps": (fps * 10).rounded() / 10, "streamStartMs": startMs, "wiggle": wiggle,
         "observeMs": ["frame": ms(frame / d / 1000), "jpeg": ms(jpeg / d / 1000), "ax": ms(ax / d / 1000), "total": ms(total / d)],
-        "jpegBytes": bytes, "elements": elements,
+        "jpegBytes": bytes, "elements": elements, "frameLatencyMs": ms(latency),
     ]))
     perceiver.stop()
     return 0

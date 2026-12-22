@@ -301,11 +301,30 @@ public final class AgentLoop: @unchecked Sendable {
             await ui.say(t); record(raw, "ok", &turn); turn.effects += 1
         case .confirm(let q):
             turn.effects += 1
-            if await resolveConfirm(q, request: request) {
-                turn.confirmed = true; record(raw, "approved by the user", &turn)
+            let answer = await resolveConfirm(q, request: request)
+            if answer.yes {
+                turn.confirmed = true
+                record(raw, "approved by the user" + remarkSuffix(answer), &turn)
             } else {
-                record(raw, "denied by the user", &turn); turn.aborted = true
-                turn.notes.append("The user did not approve that step. Do not perform it; ask what to do instead or stop.")
+                record(raw, "denied by the user" + remarkSuffix(answer), &turn); turn.aborted = true
+                turn.notes.append(answer.remark == nil
+                    ? "The user did not approve that step. Do not perform it; ask what to do instead or stop."
+                    : "The user did not approve that step and said: \(Prompts.quote(answer.remark!)). Act on that.")
+            }
+        case .yesNo(let q):
+            // A question about a candidate ("Is this the right address?"). Not an approval for anything irreversible.
+            guard request.confirmPolicy == .ask else { turn.end = .needsInput(q); return }
+            await ui.phaseChanged(.waitingForUser)
+            let answer = await ui.yesNo(q, irreversible: false)
+            await afterPrompt()
+            turn.effects += 1
+            if answer.yes {
+                record(raw, "answered: yes" + remarkSuffix(answer), &turn)
+            } else {
+                record(raw, "answered: no" + remarkSuffix(answer), &turn); turn.aborted = true
+                turn.notes.append(answer.remark == nil
+                    ? "The user said no. If you have no other candidate, ask for the right one."
+                    : "The user said no and added: \(Prompts.quote(answer.remark!)). Use that.")
             }
         case .circle, .highlight, .arrow, .label, .clear:
             await ui.overlay(command); record(raw, "ok", &turn); turn.effects += 1
@@ -358,8 +377,9 @@ public final class AgentLoop: @unchecked Sendable {
         case .deny(let reason):
             record(raw, "error: refused — \(reason)", &turn); turn.aborted = true; return
         case .needsConfirm(let question):
-            guard await resolveConfirm(question, request: request) else {
-                record(raw, "error: the user did not approve this step", &turn); turn.aborted = true
+            let answer = await resolveConfirm(question, request: request)
+            guard answer.yes else {
+                record(raw, "error: the user did not approve this step" + remarkSuffix(answer), &turn); turn.aborted = true
                 turn.notes.append("The user did not approve that step. Do not perform it; ask what to do instead or stop.")
                 return
             }
@@ -430,16 +450,21 @@ public final class AgentLoop: @unchecked Sendable {
         }
     }
 
-    private func resolveConfirm(_ question: String, request: TaskRequest) async -> Bool {
+    private func resolveConfirm(_ question: String, request: TaskRequest) async -> YesNoAnswer {
         switch request.confirmPolicy {
-        case .allow: return true
-        case .deny: return false
+        case .allow: return YesNoAnswer(yes: true)
+        case .deny: return YesNoAnswer(yes: false)
         case .ask:
             await ui.phaseChanged(.waitingForUser)
-            let approved = await ui.confirm(question)
+            let answer = await ui.yesNo(question, irreversible: true)
             await afterPrompt()
-            return approved
+            return answer
         }
+    }
+
+    private func remarkSuffix(_ answer: YesNoAnswer) -> String {
+        guard let r = answer.remark, !r.isEmpty else { return "" }
+        return " — the user said: " + Prompts.quote(Prompts.truncate(r, 200))
     }
 
     /// The user just answered one of our prompts with a key or click: let them finish the gesture (pointer

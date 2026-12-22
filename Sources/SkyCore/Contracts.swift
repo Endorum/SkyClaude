@@ -64,6 +64,7 @@ public enum Command: Equatable, Sendable {
     case say(String)
     case confirm(String)
     case ask(String)
+    case yesNo(String)                                    // a yes/no question about a candidate; no approval for irreversible steps
     case look
     case done(String)
     case fail(String)
@@ -276,6 +277,23 @@ public protocol AgentUI: AnyObject, Sendable {
     func confirm(_ question: String) async -> Bool
     /// Ask the user a question. nil = no answer available (headless) or cancelled.
     func ask(_ question: String) async -> String?
+    /// Ask a yes/no question — by panel, or spoken and answered by voice. `irreversible` marks an approval
+    /// for a step that cannot be undone (stricter presentation). The remark carries anything the user said
+    /// beyond yes or no ("no, take the other one").
+    func yesNo(_ question: String, irreversible: Bool) async -> YesNoAnswer
+}
+
+public struct YesNoAnswer: Equatable, Sendable {
+    public var yes: Bool
+    public var remark: String?
+    public init(yes: Bool, remark: String? = nil) { self.yes = yes; self.remark = remark }
+}
+
+public extension AgentUI {
+    /// Default: the plain confirmation panel, no remark.
+    func yesNo(_ question: String, irreversible: Bool) async -> YesNoAnswer {
+        YesNoAnswer(yes: await confirm(question))
+    }
 }
 
 /// Reports physical (non-synthetic) user input so the loop can yield control.
@@ -307,6 +325,8 @@ public struct TaskRequest: Codable, Sendable {
     public var confirmPolicy: ConfirmPolicy
     /// Apps the agent must not operate in this task (e.g. the terminal that hosts the calling Claude Code session).
     public var protectedBundleIDs: [String]
+    /// Hands-free: questions are spoken and answered by voice, results are read out.
+    public var voice: Bool?
     public init(prompt: String, mode: TaskMode = .doIt, model: String = "haiku", maxTurns: Int = 60,
                 maxSeconds: Double = 600, confirmPolicy: ConfirmPolicy = .ask, protectedBundleIDs: [String] = []) {
         self.prompt = prompt; self.mode = mode; self.model = model; self.maxTurns = maxTurns

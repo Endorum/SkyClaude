@@ -351,6 +351,8 @@ public extension Command {
             return .confirm(try a.quotedString())       // a malformed confirm must stop the batch, never be skipped
         case "ask":
             return .ask(try a.quotedString())       // a malformed ask must stop the batch, never be skipped
+        case "yesno":
+            return .yesNo(try a.quotedString())
         case "look":
             try a.end(); return .look
         case "done":
@@ -403,6 +405,7 @@ public extension Command {
         case let .say(t): return "say \(jsonQuoted(t))"
         case let .confirm(t): return "confirm \(jsonQuoted(t))"
         case let .ask(t): return "ask \(jsonQuoted(t))"
+        case let .yesNo(t): return "yesno \(jsonQuoted(t))"
         case .look: return "look"
         case let .done(t): return "done \(jsonQuoted(t))"
         case let .fail(t): return "fail \(jsonQuoted(t))"
@@ -441,6 +444,7 @@ private let usages: [String: String] = [
     "say": "say \"text\"",
     "confirm": "confirm \"question\"",
     "ask": "ask \"question\"",
+    "yesno": "yesno \"question\"",
     "look": "look",
     "done": "done \"summary\"",
     "fail": "fail \"reason\"",

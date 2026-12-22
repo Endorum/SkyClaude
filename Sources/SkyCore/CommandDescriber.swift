@@ -115,6 +115,8 @@ public enum CommandDescriber {
             return lang.pick("Asking for your approval", "Bitte um deine Zustimmung")
         case .ask:
             return lang.pick("Asking you a question", "Stelle dir eine Frage")
+        case .yesNo:
+            return lang.pick("Checking with you", "Frage kurz nach")
         case .look:
             return lang.pick("Looking at the screen", "Sehe auf den Bildschirm")
         case .done:

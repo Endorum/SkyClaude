@@ -66,6 +66,8 @@ struct Output {
             return dim("SkyClaude · \(request.mode == .guide ? "guide" : "do") · \(request.model) · task \(id)", on: stream)
         case .command(let raw, let outcome):
             guard case .success(let command)? = Command.parseLine(raw) else {
+                // The model thinking aloud: show it as a comment, not as a failed command.
+                if outcome.hasPrefix("ignored") { return "  " + dim("# " + raw, on: stream) }
                 return "  " + dim(raw, on: stream) + "  " + yellow(outcome, on: stream)
             }
             switch command {

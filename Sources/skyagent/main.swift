@@ -22,6 +22,9 @@ func usage() -> Never {
 }
 
 var args = Array(CommandLine.arguments.dropFirst())
+if args.first == "prompt" {      // print the system prompt (for prompt experiments)
+    print(Prompts.system(mode: args.dropFirst().first == "guide" ? .guide : .doIt)); exit(0)
+}
 guard args.first == "run", args.count >= 2 else { usage() }
 args.removeFirst()
 let prompt = args.removeFirst()

@@ -197,12 +197,27 @@ private struct ArgScanner {
            let v = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) as? String {
             return v
         }
-        let pairs: [(Character, Character)] = [("\"", "\""), ("'", "'"), ("“", "”"), ("‘", "’")]
+        let pairs: [(Character, Character)] = [("\"", "\""), ("'", "'"), ("“", "”"), ("‘", "’"), ("„", "“")]
         if t.count >= 2, let f = t.first, let l = t.last, pairs.contains(where: { $0.0 == f && $0.1 == l }) {
             return String(t.dropFirst().dropLast())
         }
         return t
     }
+
+    /// A string that must be quoted (JSON literal, or one matching pair of straight/typographic quotes).
+    /// Used wherever unquoted prose could otherwise be mistaken for a command argument.
+    mutating func quotedString() throws -> String {
+        let t = rest.trimmingCharacters(in: .whitespaces)
+        guard !t.isEmpty else { throw bad("missing text") }
+        let pairs: [(Character, Character)] = [("\"", "\""), ("'", "'"), ("“", "”"), ("‘", "’"), ("„", "“")]
+        guard t.count >= 2, let f = t.first, let l = t.last, pairs.contains(where: { $0.0 == f && $0.1 == l }) else {
+            throw bad("the text must be in double quotes")
+        }
+        guard let s = optionalString() else { throw bad("missing text") }
+        return s
+    }
+
+    var restIsEmpty: Bool { rest.trimmingCharacters(in: .whitespaces).isEmpty }
 
     mutating func string() throws -> String {
         guard let s = optionalString() else { throw bad("missing text") }
@@ -267,10 +282,11 @@ public extension Command {
             let p = try a.point()
             let d = try a.numbers(2, what: "scroll deltas", allowNegative: true)
             try a.end()
-            guard abs(d[0]) <= 100_000, abs(d[1]) <= 100_000 else { throw a.bad("scroll deltas out of range") }
-            return .scroll(at: p, dx: Int(d[0].rounded()), dy: Int(d[1].rounded()))
+            // Clamp to a sane amount per command (a page or two); larger jumps take several scrolls with a look between.
+            func clamp(_ v: Double) -> Int { Int(max(-50, min(50, v.rounded()))) }
+            return .scroll(at: p, dx: clamp(d[0]), dy: clamp(d[1]))
         case "type":
-            return .type(try a.string())
+            return .type(try a.quotedString())
         case "key":
             let arg = try a.string()
             guard let combo = KeyNames.normalize(arg) else {
@@ -283,14 +299,14 @@ public extension Command {
             return .press(id)
         case "set":
             let id = try a.id()
-            return .set(id, try a.string())
+            return .set(id, try a.quotedString())
         case "focus":
             let id = try a.id(); expectedTitle = a.optionalString(); try a.end()
             return .focus(id)
         case "openapp":
-            return .openApp(try a.string())
+            return .openApp(try a.quotedString())
         case "openurl":
-            return .openURL(try a.string())
+            return .openURL(try a.quotedString())
         case "wait", "waitchange":
             let v = try a.numbers(1, what: "seconds", allowNegative: true)[0]
             a.skipSpaces()
@@ -310,21 +326,23 @@ public extension Command {
             return .arrow(p1, p2, label: a.optionalString())
         case "label":
             let p = try a.point()
-            return .label(p, try a.string())
+            return .label(p, try a.quotedString())
         case "clear":
             try a.end(); return .clear
         case "say":
-            return .say(try a.string())
+            do { return .say(try a.quotedString()) } catch { throw unknown }
         case "confirm":
-            return .confirm(try a.string())
+            do { return .confirm(try a.quotedString()) } catch { throw unknown }
         case "ask":
-            return .ask(try a.string())
+            do { return .ask(try a.quotedString()) } catch { throw unknown }
         case "look":
             try a.end(); return .look
         case "done":
-            return .done(a.optionalString() ?? "")
+            if a.restIsEmpty { return .done("") }
+            do { return .done(try a.quotedString()) } catch { throw unknown }   // "Done with step one…" is prose
         case "fail":
-            return .fail(a.optionalString() ?? "")
+            if a.restIsEmpty { return .fail("") }
+            do { return .fail(try a.quotedString()) } catch { throw unknown }
         default:
             throw unknown
         }

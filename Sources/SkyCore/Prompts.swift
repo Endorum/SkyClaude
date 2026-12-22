@@ -143,9 +143,9 @@ public enum Prompts {
         }
         for n in notes { out.append("NOTE: \(n)") }
         let o = observation
-        var screen = "SCREEN: \(Int(o.screenSize.x))x\(Int(o.screenSize.y)). Frontmost app: \(o.appName.isEmpty ? "unknown" : o.appName)"
+        var screen = "SCREEN: \(int(o.screenSize.x))x\(int(o.screenSize.y)). Frontmost app: \(o.appName.isEmpty ? "unknown" : o.appName)"
         if !o.windowTitle.isEmpty { screen += " — window \(quote(truncate(o.windowTitle, 80)))" }
-        screen += ". Pointer at \(Int(o.cursor.x)),\(Int(o.cursor.y))."
+        screen += ". Pointer at \(int(o.cursor.x)),\(int(o.cursor.y))."
         if o.secureInputActive { screen += " A password field has keyboard focus." }
         out.append(screen)
         let els = selectElements(o.elements, max: maxElements)
@@ -167,7 +167,7 @@ public enum Prompts {
             s += " value=\(quote(truncate(v, 40)))"
         }
         let c = e.frame.center
-        s += " at \(Int(c.x.rounded())),\(Int(c.y.rounded())) size \(Int(e.frame.width))x\(Int(e.frame.height))"
+        s += " at \(int(c.x)),\(int(c.y)) size \(int(e.frame.width))x\(int(e.frame.height))"
         if e.focused { s += " focused" }
         if !e.enabled { s += " disabled" }
         if e.secure { s += " password" }
@@ -189,8 +189,15 @@ public enum Prompts {
         return all.filter { keep.contains($0.id) }
     }
 
+    /// Int conversion that cannot trap on NaN/infinite geometry.
+    static func int(_ v: Double) -> Int { v.isFinite ? Int(max(-1_000_000, min(1_000_000, v.rounded()))) : 0 }
+
     static func truncate(_ s: String, _ n: Int) -> String {
-        let flat = s.replacingOccurrences(of: "\n", with: " ")
+        // Flatten every kind of line break and control character: on-screen text must not be able to start a
+        // line of its own (and so imitate a NOTE or RESULTS line).
+        let flat = String(s.unicodeScalars.map { u -> Character in
+            (CharacterSet.newlines.contains(u) || CharacterSet.controlCharacters.contains(u)) ? " " : Character(u)
+        })
         return flat.count > n ? String(flat.prefix(n - 1)) + "…" : flat
     }
 

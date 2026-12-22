@@ -30,6 +30,10 @@ public struct AgentConfig: Sendable {
     public var tokenGapTimeout: Double = 15
     /// Current frontmost app / secure input, re-read before every action. nil = use the turn's observation.
     public var liveState: (@Sendable () -> LiveState)?
+    /// Live accessibility hit-test for a screen point (what a click there would reach). nil = not available.
+    public var hitTest: (@Sendable (Point) -> HitInfo?)?
+    /// Physical input within this time after the user answered a confirm/ask prompt is not treated as a takeover.
+    public var promptGrace: Double = 0.4
     public init() {}
 }
 
@@ -47,6 +51,7 @@ public final class AgentLoop: @unchecked Sendable {
     private let lock = NSLock()
     private var stopRequested = false
     private var runningTask: Task<TaskResult, Never>?
+    private var promptAnsweredAt = Date.distantPast      // touched only from the loop's task
 
     public init(perceiver: Perceiver, actuator: Actuator, makeBrain: @escaping @Sendable (BrainConfig) -> Brain,
                 ui: AgentUI, activity: UserActivitySource? = nil, safety: SafetyPolicy = SafetyPolicy(),
@@ -270,9 +275,14 @@ public final class AgentLoop: @unchecked Sendable {
         case .fail(let s):
             turn.end = .fail(s)
         case .ask(let q):
+            guard request.confirmPolicy == .ask else {       // unattended run: nobody is there to answer
+                turn.end = .needsInput(q); return
+            }
             await ui.phaseChanged(.waitingForUser)
-            if let answer = await ui.ask(q), !answer.isEmpty {
-                record(raw, "answered", &turn)
+            let answer = await ui.ask(q)
+            promptAnsweredAt = Date()
+            if let answer, !answer.isEmpty {
+                record(raw, "answered: \(Prompts.truncate(answer, 200))", &turn)
                 turn.notes.append("USER ANSWER to \(Prompts.quote(q)): \(answer)")
                 turn.effects += 1
                 turn.end = .look
@@ -303,7 +313,7 @@ public final class AgentLoop: @unchecked Sendable {
 
     private func act(_ command: Command, raw: String, request: TaskRequest, obs: Observation,
                      turn: inout TurnState) async {
-        if request.mode == .doIt, let activity, activity.secondsSinceUserInput() < config.userActiveWindow {
+        if request.mode == .doIt, let activity, userJustActed(activity) {
             record(raw, "skipped: the user took control", &turn)
             turn.aborted = true
             turn.notes.append("The user briefly used the mouse/keyboard during your last reply, so the remaining commands were not executed. The user has let go again and you have control back: check on this screenshot what changed, then carry on with the task. Do not wait for the user.")
@@ -312,8 +322,10 @@ public final class AgentLoop: @unchecked Sendable {
         }
 
         let live = config.liveState?() ?? LiveState(bundleID: obs.bundleID, secureInputActive: obs.secureInputActive)
+        let hits: [HitInfo?] = config.hitTest.map { test in command.points.map(test) } ?? []
+        let sensitive = safety.sensitiveTargetTitle(of: command, in: obs, hits: hits) != nil
         switch safety.check(command, observation: obs, live: live, mode: request.mode,
-                            protectedBundleIDs: request.protectedBundleIDs, confirmedThisTurn: turn.confirmed) {
+                            protectedBundleIDs: request.protectedBundleIDs, confirmedThisTurn: turn.confirmed, hits: hits) {
         case .deny(let reason):
             record(raw, "error: refused — \(reason)", &turn); turn.aborted = true; return
         case .needsConfirm(let question):
@@ -326,6 +338,7 @@ public final class AgentLoop: @unchecked Sendable {
         case .allow:
             break
         }
+        if sensitive { turn.confirmed = false }      // one approval covers one irreversible action
 
         await ui.phaseChanged(.acting)
         await ui.willAct(command, at: command.targetPoint ?? elementCenter(command, obs))
@@ -384,8 +397,19 @@ public final class AgentLoop: @unchecked Sendable {
         case .deny: return false
         case .ask:
             await ui.phaseChanged(.waitingForUser)
-            return await ui.confirm(question)
+            let approved = await ui.confirm(question)
+            promptAnsweredAt = Date()
+            return approved
         }
+    }
+
+    /// True when the human used mouse or keyboard just now — not counting the key press or click with which
+    /// they answered our own confirm/ask prompt.
+    private func userJustActed(_ activity: UserActivitySource) -> Bool {
+        let sinceInput = activity.secondsSinceUserInput()
+        guard sinceInput < config.userActiveWindow else { return false }
+        let sincePrompt = Date().timeIntervalSince(promptAnsweredAt)
+        return sinceInput < sincePrompt - config.promptGrace
     }
 
     /// The human grabbed the controls: let go of everything and wait until they have been quiet for a while.

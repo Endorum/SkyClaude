@@ -116,13 +116,24 @@ private func message(_ line: String) -> String {
         #expect(try Command.parse(#"type """#) == .type(""))
     }
 
-    @Test func unquotedStringFallsBackToRestOfLine() throws {
-        #expect(try Command.parse("say hello there") == .say("hello there"))
-        #expect(try Command.parse("say   hello there  ") == .say("hello there"))
-        #expect(try Command.parse("open_app Safari") == .openApp("Safari"))
-        #expect(try Command.parse("done finished the task") == .done("finished the task"))
-        #expect(try Command.parse("set #4 hello world") == .set(4, "hello world"))
-        #expect(try Command.parse("label 1,2 look here") == .label(p(1, 2), "look here"))
+    @Test func unquotedTextIsNeverTakenAsAnArgument() throws {
+        // Conversational verbs followed by bare prose are prose ("unknown command" → ignored by the loop) …
+        for line in ["say hello there", "done finished the task", "Done with step one, now the second part.",
+                     "fail could not do it", "ask which one", "confirm really?"] {
+            #expect { try Command.parse(line) } throws: { ($0 as? ParseError)?.message.hasPrefix("unknown command") == true }
+        }
+        // … while action verbs with unquoted text are hard errors that abort the batch.
+        for line in ["type hello", "open_app Safari", "set #4 hello world", "label 1,2 look here", "open_url https://example.org"] {
+            #expect { try Command.parse(line) } throws: { ($0 as? ParseError)?.message.contains("double quotes") == true }
+        }
+        #expect(try Command.parse("done") == .done(""))
+        #expect(try Command.parse("fail") == .fail(""))
+        #expect(try Command.parse("done „Fertig“") == .done("Fertig"))
+    }
+
+    @Test func scrollAmountsAreClamped() throws {
+        #expect(try Command.parse("scroll 5,5 0,100000") == .scroll(at: p(5, 5), dx: 0, dy: 50))
+        #expect(try Command.parse("scroll 5,5 -900,3") == .scroll(at: p(5, 5), dx: -50, dy: 3))
     }
 
     @Test func fallbackStripsOnePairOfMatchingQuotes() throws {

@@ -25,7 +25,7 @@ The desktop is a single shared resource: only one agent may drive the GUI at a t
 - [x] E2E evaluation: every scenario ≥3 runs; fix failures at the root (prompt, loop, actuator)
 - [x] A/B: haiku vs sonnet, with/without AX outline; adopt what measures better
 - [x] Apply findings from the alternatives survey
-- [x] Head-to-head timing against the installed Skydive on bench tasks
+- [ ] Head-to-head timing against the installed Skydive on bench tasks — attempted, not possible unattended: Skydive's launcher ignores synthetic keystrokes
 - [x] Claude Code skill + install script; verify by letting a fresh `claude -p` session use it
-- [x] Voice input (if the microphone grant is available without user interaction)
+- [x] Voice input — built and tested with synthesized speech; the microphone path needs the user's one-time permission click and is untested with real audio
 - [x] README, final verification, restore power settings note

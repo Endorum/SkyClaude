@@ -74,8 +74,24 @@ class Bench:
 
 
 def quit_app(name):
+    if name == "TextEdit":
+        discard_textedit_documents()
     sh("pkill", "-x", name)
     time.sleep(0.5)
+
+
+def discard_textedit_documents():
+    """Close every TextEdit document without saving. Killing TextEdit instead would make it autosave the
+    untitled test documents (into iCloud Drive, if enabled) and restore them on the next launch."""
+    if sh("pgrep", "-x", "TextEdit").returncode != 0:
+        return
+    for _ in range(8):
+        sh("open", "-a", "TextEdit"); time.sleep(0.4)
+        out = probe_observe()
+        lines = out.splitlines()
+        if not lines or "com.apple.TextEdit" not in lines[0] or len(lines) < 2 or lines[1].strip() == "window:":
+            break
+        sh(BIN / "skyprobe", "act", "--require-app", "TextEdit", "key cmd+w", "wait 0.6", "key cmd+delete", "wait 0.4")
 
 
 def probe_observe():
